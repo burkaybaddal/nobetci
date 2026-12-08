@@ -6,7 +6,9 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.SurfaceTexture;
@@ -14,12 +16,12 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.util.DisplayMetrics;
-import android.view.Gravity;
+import android.text.InputType;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -30,30 +32,45 @@ import android.widget.Toast;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.text.SimpleDateFormat;
-import java.util.ArrayList;
 import java.util.Date;
-import java.util.List;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
 
-    private static final int CH_COUNT = 4;
-    private static final String[] CH_NAMES = {"1 On", "2 Sag", "3 Arka", "4 Sol"};
+    private static final int TILE_COUNT = 4;
+    // Ekran sirasi: 0=On 1=Sag 2=Arka 3=Sol  -> AVM kanallari:
+    private static final int[] TILE_TO_AVM = {4, 3, 1, 2};
+    private static final String[] TILE_NAMES = {"On", "Sag", "Arka", "Sol"};
+
+    private static final int VIDEO_W = 640;
+    private static final int VIDEO_H = 360;
+    private static final int VIDEO_FPS = 5;
 
     private final BydAvm avm = new BydAvm();
-    private final TextureView[] views = new TextureView[CH_COUNT];
-    private final Bitmap[] prevTiny = new Bitmap[CH_COUNT];
+    private final TextureView[] views = new TextureView[TILE_COUNT];
+    private final Bitmap[] prevTiny = new Bitmap[TILE_COUNT];
+    private final long[] lastUpdate = new long[TILE_COUNT];
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private TextView statusBar;
-    private LinearLayout grid;
     private Button sentryBtn;
+    private Button videoBtn;
     private SeekBar sensBar;
+    private EditText tokenEdit;
+    private EditText chatEdit;
+
     private boolean started = false;
     private boolean sentryOn = false;
     private int eventCount = 0;
     private long lastEventMs = 0;
-    private File outDir;
+    private File photoDir;
+    private File videoDir;
+
+    private volatile boolean recording = false;
+    private Thread videoThread;
+
+    private TelegramBot telegram;
+    private SharedPreferences prefs;
 
     private final Runnable sampleTask = new Runnable() {
         @Override
@@ -64,12 +81,41 @@ public class MainActivity extends Activity {
         }
     };
 
+    private final Runnable watchdog = new Runnable() {
+        @Override
+        public void run() {
+            if (started) checkLiveness();
+            ui.postDelayed(this, 4000);
+        }
+    };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        outDir = new File(getExternalFilesDir(null), "nobetci");
-        if (!outDir.exists()) outDir.mkdirs();
+        photoDir = new File(getExternalFilesDir(null), "nobetci");
+        videoDir = new File(getExternalFilesDir(null), "video");
+        if (!photoDir.exists()) photoDir.mkdirs();
+        if (!videoDir.exists()) videoDir.mkdirs();
 
+        prefs = getSharedPreferences("ayar", Context.MODE_PRIVATE);
+        loadTelegram();
+
+        buildUi();
+
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 9);
+        }
+        createChannel();
+        ui.postDelayed(watchdog, 4000);
+    }
+
+    private void loadTelegram() {
+        telegram = new TelegramBot(prefs.getString("tg_token", ""), prefs.getString("tg_chat", ""));
+    }
+
+    private void buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
 
@@ -80,22 +126,21 @@ public class MainActivity extends Activity {
         stop.setText("Durdur");
         sentryBtn = new Button(this);
         sentryBtn.setText("Nobetci: KAPALI");
-        Button snap = new Button(this);
-        snap.setText("Kare Al");
+        videoBtn = new Button(this);
+        videoBtn.setText("Video 10sn");
         bar.addView(start);
         bar.addView(stop);
         bar.addView(sentryBtn);
-        bar.addView(snap);
+        bar.addView(videoBtn);
 
         statusBar = new TextView(this);
         statusBar.setTextSize(11f);
-        statusBar.setText("Hazir. Baslat'a dokun.");
-        statusBar.setPadding(12, 6, 12, 6);
+        statusBar.setText("Hazir.");
+        statusBar.setPadding(12, 4, 12, 4);
 
         LinearLayout sensRow = new LinearLayout(this);
-        sensRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView sensLabel = new TextView(this);
-        sensLabel.setText("Hassasiyet: ");
+        sensLabel.setText("Hassasiyet");
         sensLabel.setTextSize(12f);
         sensBar = new SeekBar(this);
         sensBar.setMax(100);
@@ -103,54 +148,80 @@ public class MainActivity extends Activity {
         sensRow.addView(sensLabel);
         sensRow.addView(sensBar, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        grid = new LinearLayout(this);
+        LinearLayout grid = new LinearLayout(this);
         grid.setOrientation(LinearLayout.VERTICAL);
-
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
-        for (int i = 0; i < CH_COUNT; i++) {
+        for (int i = 0; i < TILE_COUNT; i++) {
             View tile = makeTile(i);
-            ((LinearLayout) (i < 2 ? row1 : row2)).addView(tile,
-                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+            LinearLayout target = i < 2 ? row1 : row2;
+            target.addView(tile, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         }
         grid.addView(row1, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         grid.addView(row2, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(grid);
+        LinearLayout tgRow = new LinearLayout(this);
+        tgRow.setOrientation(LinearLayout.HORIZONTAL);
+        tokenEdit = new EditText(this);
+        tokenEdit.setHint("Telegram bot token");
+        tokenEdit.setTextSize(10f);
+        tokenEdit.setSingleLine(true);
+        tokenEdit.setInputType(InputType.TYPE_CLASS_TEXT);
+        chatEdit = new EditText(this);
+        chatEdit.setHint("chat id");
+        chatEdit.setTextSize(10f);
+        chatEdit.setSingleLine(true);
+        chatEdit.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.45f));
+        tokenEdit.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.55f));
+        Button save = new Button(this);
+        save.setText("Kaydet");
+        Button test = new Button(this);
+        test.setText("Test");
+        tgRow.addView(tokenEdit);
+        tgRow.addView(chatEdit);
+        tgRow.addView(save);
+        tgRow.addView(test);
+
+        tokenEdit.setText(prefs.getString("tg_token", ""));
+        chatEdit.setText(prefs.getString("tg_chat", ""));
 
         root.addView(bar);
         root.addView(statusBar);
         root.addView(sensRow);
-        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(grid, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(tgRow);
         setContentView(root);
 
         start.setOnClickListener(v -> startAll());
         stop.setOnClickListener(v -> stopAll());
-        snap.setOnClickListener(v -> captureAll("elle"));
-        sentryBtn.setOnClickListener(v -> toggleSentry());
-
-        if (Build.VERSION.SDK_INT >= 33
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 9);
-        }
-        createChannel();
+        sentryBtn.setOnClickListener(v -> setSentry(!sentryOn));
+        videoBtn.setOnClickListener(v -> startTimedVideo(10));
+        save.setOnClickListener(v -> {
+            prefs.edit()
+                    .putString("tg_token", tokenEdit.getText().toString().trim())
+                    .putString("tg_chat", chatEdit.getText().toString().trim())
+                    .apply();
+            loadTelegram();
+            setStatus("Telegram ayari kaydedildi. configured=" + telegram.configured());
+        });
+        test.setOnClickListener(v -> new Thread(() -> {
+            String r = telegram.sendMessage("Burkay test mesaji. Kamera nobetci hazir.");
+            setStatus("Telegram test: " + shortStr(r));
+        }).start());
     }
 
     private View makeTile(int idx) {
         FrameLayout box = new FrameLayout(this);
-
         TextureView tv = new TextureView(this);
         views[idx] = tv;
+        final int tile = idx;
         tv.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             @Override
             public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) {
-                if (!avm.isOpen()) return;
-                boolean ok = avm.addTexture(st, idx + 1);
-                setStatus("Kanal " + (idx + 1) + " baglandi=" + ok);
+                lastUpdate[tile] = System.currentTimeMillis();
+                if (avm.isOpen()) bindOne(tile);
             }
 
             @Override
@@ -164,27 +235,33 @@ public class MainActivity extends Activity {
 
             @Override
             public void onSurfaceTextureUpdated(SurfaceTexture st) {
+                lastUpdate[tile] = System.currentTimeMillis();
             }
         });
 
         TextView label = new TextView(this);
-        label.setText(CH_NAMES[idx]);
-        label.setTextSize(12f);
-        label.setPadding(8, 4, 8, 4);
+        label.setText(TILE_NAMES[idx] + " (avm:" + TILE_TO_AVM[idx] + ")");
+        label.setTextSize(11f);
+        label.setPadding(8, 2, 8, 2);
         label.setTextColor(0xFFFFFFFF);
 
         box.addView(tv, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         box.addView(label);
         box.setPadding(2, 2, 2, 2);
-        box.setOnClickListener(v -> openFullscreen(idx));
         return box;
     }
 
-    private void openFullscreen(int idx) {
-        TextureView src = views[idx];
-        if (src == null || src.getSurfaceTexture() == null) return;
-        setStatus("Tam ekran: " + CH_NAMES[idx] + " (demo)");
+    private void bindOne(int tile) {
+        TextureView tv = views[tile];
+        if (tv == null || !tv.isAvailable()) return;
+        SurfaceTexture st = tv.getSurfaceTexture();
+        if (st == null) return;
+        try {
+            st.setDefaultBufferSize(1280, 720);
+        } catch (Throwable ignored) {
+        }
+        avm.addTexture(st, TILE_TO_AVM[tile]);
     }
 
     private void setStatus(String s) {
@@ -198,46 +275,52 @@ public class MainActivity extends Activity {
             setStatus("Kamera koprusu yuklenemedi: " + init);
             return;
         }
-        boolean ok = avm.openFirst();
-        if (!ok) {
-            setStatus("Kamera acilamadi. id denemesi basarisiz.");
+        if (!avm.openFirst()) {
+            setStatus("Kamera acilamadi.");
             return;
         }
         started = true;
-        setStatus("Kamera id=" + avm.id() + " acildi. Kanallar baglaniyor...");
+        setStatus("Kamera id=" + avm.id() + " acildi.");
 
         ui.postDelayed(() -> {
-            rebindTextures();
+            for (int i = 0; i < TILE_COUNT; i++) bindOne(i);
             boolean s = avm.startPreview();
-            setStatus("Kamera id=" + avm.id() + " | preview=" + s + " | kayit klasoru: " + outDir);
-        }, 800);
+            setStatus("Kamera id=" + avm.id() + " | preview=" + s);
+        }, 700);
     }
 
-    private void rebindTextures() {
-        if (!avm.isOpen()) return;
-        for (int i = 0; i < CH_COUNT; i++) {
-            TextureView tv = views[i];
-            if (tv == null || !tv.isAvailable()) continue;
-            SurfaceTexture st = tv.getSurfaceTexture();
-            if (st == null) continue;
-            try {
-                st.setDefaultBufferSize(1280, 720);
-            } catch (Throwable ignored) {
+    /** Kamera oturumu araç uykuya girince duser; periyodik yeniden ac. */
+    private void checkLiveness() {
+        long now = System.currentTimeMillis();
+        boolean stale = true;
+        for (int i = 0; i < TILE_COUNT; i++) {
+            if (now - lastUpdate[i] < 3500) {
+                stale = false;
+                break;
             }
-            boolean ok = avm.addTexture(st, i + 1);
-            setStatus("Kanal " + (i + 1) + " baglandi=" + ok);
         }
+        if (!stale) return;
+        setStatus("Kamera akisi durdu, yeniden aciliyor...");
+        new Thread(() -> {
+            avm.close();
+            if (avm.openFirst()) {
+                ui.postDelayed(() -> {
+                    for (int i = 0; i < TILE_COUNT; i++) bindOne(i);
+                    avm.startPreview();
+                    setStatus("Kamera yeniden acildi (id=" + avm.id() + ")");
+                }, 400);
+            } else {
+                setStatus("Kamera yeniden acilamadi (arac uyku/guc).");
+            }
+        }).start();
     }
 
     private void stopAll() {
         setSentry(false);
+        stopVideo();
         avm.close();
         started = false;
         setStatus("Durduruldu.");
-    }
-
-    private void toggleSentry() {
-        setSentry(!sentryOn);
     }
 
     private void setSentry(boolean on) {
@@ -245,10 +328,10 @@ public class MainActivity extends Activity {
         sentryBtn.setText(on ? "Nobetci: ACIK" : "Nobetci: KAPALI");
         if (on) {
             if (!started) startAll();
-            for (int i = 0; i < CH_COUNT; i++) prevTiny[i] = null;
+            for (int i = 0; i < TILE_COUNT; i++) prevTiny[i] = null;
             ui.removeCallbacks(sampleTask);
-            ui.postDelayed(sampleTask, 1200);
-            setStatus("Nobetci aktif. Hareket bekleniyor...");
+            ui.postDelayed(sampleTask, 1500);
+            setStatus("Nobetci aktif.");
         } else {
             ui.removeCallbacks(sampleTask);
         }
@@ -256,14 +339,14 @@ public class MainActivity extends Activity {
 
     private double threshold() {
         int p = sensBar.getProgress();
-        return 0.055 - (p / 100.0) * 0.05; // %25 -> ~0.042
+        return 0.055 - (p / 100.0) * 0.05;
     }
 
     private void sampleAndDetect() {
         if (!started) return;
         double worst = 0;
-        int worstCh = -1;
-        for (int i = 0; i < CH_COUNT; i++) {
+        int worstTile = -1;
+        for (int i = 0; i < TILE_COUNT; i++) {
             TextureView tv = views[i];
             if (tv == null || !tv.isAvailable()) continue;
             Bitmap tiny;
@@ -273,12 +356,11 @@ public class MainActivity extends Activity {
                 continue;
             }
             if (tiny == null) continue;
-            Bitmap prev = prevTiny[i];
-            double d = diff(prev, tiny);
+            double d = diff(prevTiny[i], tiny);
             prevTiny[i] = tiny;
             if (d > worst) {
                 worst = d;
-                worstCh = i;
+                worstTile = i;
             }
         }
         if (worst > threshold()) {
@@ -286,10 +368,12 @@ public class MainActivity extends Activity {
             if (now - lastEventMs > 5000) {
                 lastEventMs = now;
                 eventCount++;
-                String reason = "Hareket (kanal " + (worstCh + 1) + ", skor=" + String.format(Locale.US, "%.3f", worst) + ")";
-                setStatus("OLAY #" + eventCount + ": " + reason);
-                captureAll("olay" + eventCount);
-                notifyEvent(reason);
+                final int ev = eventCount;
+                String reason = TILE_NAMES[worstTile] + " kamerada hareket (skor="
+                        + String.format(Locale.US, "%.3f", worst) + ")";
+                setStatus("OLAY #" + ev + ": " + reason);
+                captureAndSend(ev, reason);
+                startTimedVideo(8);
             }
         }
     }
@@ -311,44 +395,100 @@ public class MainActivity extends Activity {
                 count += 3;
             }
         }
-        if (count == 0) return 0;
-        return (sum / (double) count) / 255.0;
+        return count == 0 ? 0 : (sum / (double) count) / 255.0;
     }
 
-    private void captureAll(String tag) {
-        for (int i = 0; i < CH_COUNT; i++) {
-            final int ch = i;
-            TextureView tv = views[i];
-            if (tv == null || !tv.isAvailable()) continue;
-            Bitmap bmp;
-            try {
-                bmp = tv.getBitmap(960, 540);
-            } catch (Throwable t) {
-                continue;
-            }
-            if (bmp == null) continue;
-            final Bitmap out = bmp;
-            new Thread(() -> saveJpeg(out, ch, tag)).start();
-        }
-    }
-
-    private void saveJpeg(Bitmap bmp, int ch, String tag) {
+    private Bitmap grab(int tile) {
+        TextureView tv = views[tile];
+        if (tv == null || !tv.isAvailable()) return null;
         try {
-            String ts = new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
-            File f = new File(outDir, "k" + (ch + 1) + "_" + tag + "_" + ts + ".jpg");
-            FileOutputStream fos = new FileOutputStream(f);
-            bmp.compress(Bitmap.CompressFormat.JPEG, 85, fos);
-            fos.close();
-            appendEvent(f.getName());
-            runOnUiThread(() -> Toast.makeText(this, "Kaydedildi: " + f.getName(), Toast.LENGTH_SHORT).show());
+            return tv.getBitmap(960, 540);
         } catch (Throwable t) {
-            runOnUiThread(() -> Toast.makeText(this, "Kayit hata: " + t, Toast.LENGTH_SHORT).show());
+            return null;
         }
+    }
+
+    private void captureAndSend(int ev, String reason) {
+        new Thread(() -> {
+            String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+            File mainPhoto = null;
+            for (int i = 0; i < TILE_COUNT; i++) {
+                Bitmap bmp = grab(i);
+                if (bmp == null) continue;
+                try {
+                    File f = new File(photoDir, "k" + (i + 1) + "_olay" + ev + "_" + ts + ".jpg");
+                    FileOutputStream fos = new FileOutputStream(f);
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 85, fos);
+                    fos.close();
+                    if (mainPhoto == null || TILE_NAMES[i].equals("On")) mainPhoto = f;
+                    appendEvent(f.getName());
+                } catch (Throwable ignored) {
+                }
+            }
+            if (telegram != null && telegram.configured() && mainPhoto != null) {
+                String cap = "OLAY #" + ev + " - " + reason + "\n" + new SimpleDateFormat(
+                        "yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date());
+                String r = telegram.sendPhoto(mainPhoto, cap);
+                setStatus("Telegram foto: " + shortStr(r));
+            }
+            notifyEvent(reason);
+        }).start();
+    }
+
+    private void startTimedVideo(int seconds) {
+        if (recording) {
+            setStatus("Zaten video kaydediliyor.");
+            return;
+        }
+        recording = true;
+        videoThread = new Thread(() -> recordLoop(seconds));
+        videoThread.start();
+    }
+
+    private void recordLoop(int seconds) {
+        String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+        VideoRecorder[] recs = new VideoRecorder[TILE_COUNT];
+        for (int i = 0; i < TILE_COUNT; i++) {
+            File f = new File(videoDir, "k" + (i + 1) + "_" + ts + ".mp4");
+            recs[i] = new VideoRecorder(f, VIDEO_W, VIDEO_H, VIDEO_FPS, 1_200_000);
+            recs[i].start();
+        }
+        setStatus("Video kaydi basladi (" + seconds + "sn, 4 kanal)...");
+        long endAt = System.currentTimeMillis() + seconds * 1000L;
+        long frameGap = 1000L / VIDEO_FPS;
+        while (System.currentTimeMillis() < endAt && recording) {
+            long t0 = System.currentTimeMillis();
+            for (int i = 0; i < TILE_COUNT; i++) {
+                Bitmap bmp = null;
+                try {
+                    TextureView tv = views[i];
+                    if (tv != null && tv.isAvailable()) bmp = tv.getBitmap(VIDEO_W, VIDEO_H);
+                } catch (Throwable ignored) {
+                }
+                if (bmp != null) recs[i].addFrame(bmp);
+            }
+            long spent = System.currentTimeMillis() - t0;
+            long sleep = frameGap - spent;
+            if (sleep > 0) {
+                try {
+                    Thread.sleep(sleep);
+                } catch (InterruptedException e) {
+                    break;
+                }
+            }
+        }
+        for (int i = 0; i < TILE_COUNT; i++) recs[i].stop();
+        recording = false;
+        setStatus("Video kaydi bitti (" + seconds + "sn). Klasor: " + videoDir);
+    }
+
+    private void stopVideo() {
+        recording = false;
     }
 
     private void appendEvent(String name) {
         try {
-            File f = new File(outDir, "olaylar.txt");
+            File f = new File(photoDir, "olaylar.txt");
             FileOutputStream fos = new FileOutputStream(f, true);
             String line = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date())
                     + "  " + name + "\n";
@@ -386,10 +526,17 @@ public class MainActivity extends Activity {
         }
     }
 
+    private String shortStr(String s) {
+        if (s == null) return "";
+        return s.length() > 120 ? s.substring(0, 120) + "..." : s;
+    }
+
     @Override
     protected void onDestroy() {
         super.onDestroy();
         ui.removeCallbacks(sampleTask);
+        ui.removeCallbacks(watchdog);
+        recording = false;
         avm.close();
     }
 }
