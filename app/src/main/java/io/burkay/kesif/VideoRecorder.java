@@ -24,7 +24,8 @@ public final class VideoRecorder {
     private boolean muxerStarted = false;
     private boolean closed = false;
     private long frames = 0;
-    private byte[] nv12;
+    private byte[] yuvBuf;
+    private boolean planar = false;
     private File outFile;
 
     public VideoRecorder(File outFile, int width, int height, int fps, int bitrate) {
@@ -33,27 +34,36 @@ public final class VideoRecorder {
         this.height = height & ~1;
         this.fps = fps;
         this.bitrate = bitrate;
-        this.nv12 = new byte[this.width * this.height * 3 / 2];
+        this.yuvBuf = new byte[this.width * this.height * 3 / 2];
     }
 
     public boolean start() {
-        try {
-            MediaFormat f = MediaFormat.createVideoFormat(MIME, width, height);
-            f.setInteger(MediaFormat.KEY_COLOR_FORMAT,
-                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar);
-            f.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
-            f.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-            f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
-            codec = MediaCodec.createEncoderByType(MIME);
-            codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-            muxer = new MediaMuxer(outFile.getAbsolutePath(),
-                    MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
-            codec.start();
-            return true;
-        } catch (Throwable t) {
-            release();
-            return false;
+        int[] formats = {
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+        };
+        for (int fmt : formats) {
+            try {
+                MediaFormat f = MediaFormat.createVideoFormat(MIME, width, height);
+                f.setInteger(MediaFormat.KEY_COLOR_FORMAT, fmt);
+                f.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
+                f.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
+                f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+                MediaCodec c = MediaCodec.createEncoderByType(MIME);
+                c.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                MediaMuxer m = new MediaMuxer(outFile.getAbsolutePath(),
+                        MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+                c.start();
+                codec = c;
+                muxer = m;
+                planar = (fmt == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar);
+                return true;
+            } catch (Throwable ignored) {
+                release();
+            }
         }
+        return false;
     }
 
     public synchronized void addFrame(Bitmap bmp) {
@@ -63,15 +73,15 @@ public final class VideoRecorder {
             if (src.getWidth() != width || src.getHeight() != height) {
                 src = Bitmap.createScaledBitmap(bmp, width, height, true);
             }
-            argbToNv12(src, nv12, width, height);
+            argbToYuv(src, yuvBuf, width, height, planar);
 
             int inIndex = codec.dequeueInputBuffer(6000);
             if (inIndex >= 0) {
                 ByteBuffer ib = codec.getInputBuffer(inIndex);
                 ib.clear();
-                ib.put(nv12);
+                ib.put(yuvBuf);
                 long pts = frames * 1_000_000L / fps;
-                codec.queueInputBuffer(inIndex, 0, nv12.length, pts, 0);
+                codec.queueInputBuffer(inIndex, 0, yuvBuf.length, pts, 0);
                 frames++;
             }
             drain(false);
@@ -151,11 +161,13 @@ public final class VideoRecorder {
         return frames;
     }
 
-    private static void argbToNv12(Bitmap bmp, byte[] out, int w, int h) {
+    private static void argbToYuv(Bitmap bmp, byte[] out, int w, int h, boolean planar) {
         int[] argb = new int[w * h];
         bmp.getPixels(argb, 0, w, 0, 0, w, h);
         int ySize = w * h;
-        int uvOff = ySize;
+        int cSize = ySize / 4;
+        int uOff = ySize;
+        int vOff = planar ? ySize + cSize : ySize;
         for (int j = 0; j < h; j++) {
             for (int i = 0; i < w; i++) {
                 int c = argb[j * w + i];
@@ -168,8 +180,13 @@ public final class VideoRecorder {
                     int u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
                     int v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
                     int idx = (j / 2) * (w / 2) + (i / 2);
-                    out[uvOff + idx * 2] = (byte) clamp(u);
-                    out[uvOff + idx * 2 + 1] = (byte) clamp(v);
+                    if (planar) {
+                        out[uOff + idx] = (byte) clamp(u);
+                        out[vOff + idx] = (byte) clamp(v);
+                    } else {
+                        out[uOff + idx * 2] = (byte) clamp(u);
+                        out[uOff + idx * 2 + 1] = (byte) clamp(v);
+                    }
                 }
             }
         }
