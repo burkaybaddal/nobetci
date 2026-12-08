@@ -24,7 +24,6 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -38,9 +37,10 @@ import java.util.Locale;
 public class MainActivity extends Activity {
 
     private static final int TILE_COUNT = 4;
-    // Ekran sirasi: 0=On 1=Sag 2=Arka 3=Sol  -> AVM kanallari:
-    private static final int[] TILE_TO_AVM = {4, 3, 1, 2};
-    private static final String[] TILE_NAMES = {"On", "Sag", "Arka", "Sol"};
+    /** avm kanal adlari (index = kanal-1) */
+    private static final String[] AVM_NAMES = {"Arka", "Sol", "Sag", "On", "Pano"};
+    /** Varsayilan esleme: ekran sirasi On,Sag,Arka,Sol -> avm 4,3,1,2 */
+    private static final int[] DEFAULT_MAP = {4, 3, 1, 2};
 
     private static final int VIDEO_W = 640;
     private static final int VIDEO_H = 360;
@@ -48,13 +48,14 @@ public class MainActivity extends Activity {
 
     private final BydAvm avm = new BydAvm();
     private final TextureView[] views = new TextureView[TILE_COUNT];
+    private final TextView[] labels = new TextView[TILE_COUNT];
     private final Bitmap[] prevTiny = new Bitmap[TILE_COUNT];
     private final long[] lastUpdate = new long[TILE_COUNT];
+    private final int[] map = new int[TILE_COUNT];
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private TextView statusBar;
     private Button sentryBtn;
-    private Button videoBtn;
     private SeekBar sensBar;
     private EditText topicEdit;
     private EditText serverEdit;
@@ -63,11 +64,11 @@ public class MainActivity extends Activity {
     private boolean sentryOn = false;
     private int eventCount = 0;
     private long lastEventMs = 0;
+
     private File photoDir;
     private File videoDir;
 
     private volatile boolean recording = false;
-    private Thread videoThread;
 
     private Ntfy ntfy;
     private SharedPreferences prefs;
@@ -89,16 +90,26 @@ public class MainActivity extends Activity {
         }
     };
 
+    private final Runnable trimTask = new Runnable() {
+        @Override
+        public void run() {
+            Store.trim(photoDir, videoDir);
+            ui.postDelayed(this, 60000);
+        }
+    };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        photoDir = new File(getExternalFilesDir(null), "nobetci");
-        videoDir = new File(getExternalFilesDir(null), "video");
+        prefs = getSharedPreferences("ayar", Context.MODE_PRIVATE);
+        loadMap();
+        loadNtfy();
+
+        File base = Store.chooseBase(this);
+        photoDir = new File(base, "foto");
+        videoDir = new File(base, "video");
         if (!photoDir.exists()) photoDir.mkdirs();
         if (!videoDir.exists()) videoDir.mkdirs();
-
-        prefs = getSharedPreferences("ayar", Context.MODE_PRIVATE);
-        loadNtfy();
 
         buildUi();
 
@@ -108,12 +119,36 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 9);
         }
         createChannel();
+        startKeepAlive();
         ui.postDelayed(watchdog, 4000);
+        ui.postDelayed(trimTask, 5000);
+    }
+
+    private void loadMap() {
+        for (int i = 0; i < TILE_COUNT; i++) {
+            map[i] = prefs.getInt("map_" + i, DEFAULT_MAP[i]);
+            if (map[i] < 1 || map[i] > 5) map[i] = DEFAULT_MAP[i];
+        }
+    }
+
+    private void saveMap() {
+        SharedPreferences.Editor e = prefs.edit();
+        for (int i = 0; i < TILE_COUNT; i++) e.putInt("map_" + i, map[i]);
+        e.apply();
     }
 
     private void loadNtfy() {
         ntfy = new Ntfy(prefs.getString("ntfy_server", "https://ntfy.sh"),
                 prefs.getString("ntfy_topic", ""));
+    }
+
+    private void startKeepAlive() {
+        try {
+            Intent i = new Intent(this, KeepAliveService.class);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
+            else startService(i);
+        } catch (Throwable ignored) {
+        }
     }
 
     private void buildUi() {
@@ -127,7 +162,7 @@ public class MainActivity extends Activity {
         stop.setText("Durdur");
         sentryBtn = new Button(this);
         sentryBtn.setText("Nobetci: KAPALI");
-        videoBtn = new Button(this);
+        Button videoBtn = new Button(this);
         videoBtn.setText("Video 10sn");
         bar.addView(start);
         bar.addView(stop);
@@ -136,7 +171,7 @@ public class MainActivity extends Activity {
 
         statusBar = new TextView(this);
         statusBar.setTextSize(11f);
-        statusBar.setText("Hazir.");
+        statusBar.setText("Hazir. Kayit: " + Store.describe(this));
         statusBar.setPadding(12, 4, 12, 4);
 
         LinearLayout sensRow = new LinearLayout(this);
@@ -157,8 +192,8 @@ public class MainActivity extends Activity {
         row2.setOrientation(LinearLayout.HORIZONTAL);
         for (int i = 0; i < TILE_COUNT; i++) {
             View tile = makeTile(i);
-            LinearLayout target = i < 2 ? row1 : row2;
-            target.addView(tile, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+            (i < 2 ? row1 : row2).addView(tile,
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         }
         grid.addView(row1, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         grid.addView(row2, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -171,20 +206,17 @@ public class MainActivity extends Activity {
         serverEdit.setSingleLine(true);
         serverEdit.setInputType(InputType.TYPE_CLASS_TEXT);
         topicEdit = new EditText(this);
-        topicEdit.setHint("ntfy konu adi (rastgele yaz)");
+        topicEdit.setHint("ntfy konu (opsiyonel)");
         topicEdit.setTextSize(10f);
         topicEdit.setSingleLine(true);
         topicEdit.setInputType(InputType.TYPE_CLASS_TEXT);
         serverEdit.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.35f));
         topicEdit.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.65f));
-        Button save = new Button(this);
-        save.setText("Kaydet");
-        Button test = new Button(this);
-        test.setText("Test");
+        Button saveBtn = new Button(this);
+        saveBtn.setText("Kaydet");
         tgRow.addView(serverEdit);
         tgRow.addView(topicEdit);
-        tgRow.addView(save);
-        tgRow.addView(test);
+        tgRow.addView(saveBtn);
 
         String srv = prefs.getString("ntfy_server", "");
         serverEdit.setText(srv.isEmpty() ? "https://ntfy.sh" : srv);
@@ -200,19 +232,16 @@ public class MainActivity extends Activity {
         start.setOnClickListener(v -> startAll());
         stop.setOnClickListener(v -> stopAll());
         sentryBtn.setOnClickListener(v -> setSentry(!sentryOn));
-        videoBtn.setOnClickListener(v -> startTimedVideo(10));
-        save.setOnClickListener(v -> {
+        videoBtn.setOnClickListener(v -> startVideo(-1, 10));
+        saveBtn.setOnClickListener(v -> {
             prefs.edit()
                     .putString("ntfy_server", serverEdit.getText().toString().trim())
                     .putString("ntfy_topic", topicEdit.getText().toString().trim())
                     .apply();
             loadNtfy();
-            setStatus("ntfy ayari kaydedildi. konu=" + (ntfy.configured() ? "var" : "yok"));
+            setStatus("Kaydedildi. ntfy=" + (ntfy.configured() ? "acik" : "kapali")
+                    + " | kayit: " + Store.describe(this));
         });
-        test.setOnClickListener(v -> new Thread(() -> {
-            String r = ntfy.sendMessage("Burkay test", "Kamera nobetci hazir.", 3);
-            setStatus("ntfy test: " + shortStr(r));
-        }).start());
     }
 
     private View makeTile(int idx) {
@@ -243,16 +272,31 @@ public class MainActivity extends Activity {
         });
 
         TextView label = new TextView(this);
-        label.setText(TILE_NAMES[idx] + " (avm:" + TILE_TO_AVM[idx] + ")");
+        labels[idx] = label;
         label.setTextSize(11f);
         label.setPadding(8, 2, 8, 2);
         label.setTextColor(0xFFFFFFFF);
+        updateLabel(idx);
 
         box.addView(tv, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         box.addView(label);
         box.setPadding(2, 2, 2, 2);
+        box.setOnLongClickListener(v -> {
+            map[tile] = map[tile] % 5 + 1;
+            saveMap();
+            updateLabel(tile);
+            Toast.makeText(this, "Kanal " + map[tile] + " (" + AVM_NAMES[map[tile] - 1]
+                    + "). Once Durdur/Baslat yap.", Toast.LENGTH_SHORT).show();
+            return true;
+        });
         return box;
+    }
+
+    private void updateLabel(int idx) {
+        TextView l = labels[idx];
+        if (l == null) return;
+        l.setText(AVM_NAMES[map[idx] - 1] + " (avm:" + map[idx] + ")");
     }
 
     private void bindOne(int tile) {
@@ -264,7 +308,7 @@ public class MainActivity extends Activity {
             st.setDefaultBufferSize(1280, 720);
         } catch (Throwable ignored) {
         }
-        avm.addTexture(st, TILE_TO_AVM[tile]);
+        avm.addTexture(st, map[tile]);
     }
 
     private void setStatus(String s) {
@@ -272,7 +316,6 @@ public class MainActivity extends Activity {
     }
 
     private void startAll() {
-        if (started) return;
         String init = BydAvm.init();
         if (!BydAvm.ready()) {
             setStatus("Kamera koprusu yuklenemedi: " + init);
@@ -283,16 +326,17 @@ public class MainActivity extends Activity {
             return;
         }
         started = true;
+        startKeepAlive();
         setStatus("Kamera id=" + avm.id() + " acildi.");
 
         ui.postDelayed(() -> {
             for (int i = 0; i < TILE_COUNT; i++) bindOne(i);
             boolean s = avm.startPreview();
-            setStatus("Kamera id=" + avm.id() + " | preview=" + s);
+            setStatus("Kamera id=" + avm.id() + " | preview=" + s
+                    + " | " + Store.describe(this));
         }, 700);
     }
 
-    /** Kamera oturumu araç uykuya girince duser; periyodik yeniden ac. */
     private void checkLiveness() {
         long now = System.currentTimeMillis();
         boolean stale = true;
@@ -320,7 +364,7 @@ public class MainActivity extends Activity {
 
     private void stopAll() {
         setSentry(false);
-        stopVideo();
+        recording = false;
         avm.close();
         started = false;
         setStatus("Durduruldu.");
@@ -371,12 +415,13 @@ public class MainActivity extends Activity {
             if (now - lastEventMs > 5000) {
                 lastEventMs = now;
                 eventCount++;
-                final int ev = eventCount;
-                String reason = TILE_NAMES[worstTile] + " kamerada hareket (skor="
+                final int tile = worstTile;
+                String camName = AVM_NAMES[map[tile] - 1];
+                String reason = camName + " kamerada hareket (skor="
                         + String.format(Locale.US, "%.3f", worst) + ")";
-                setStatus("OLAY #" + ev + ": " + reason);
-                captureAndSend(ev, reason);
-                startTimedVideo(8);
+                setStatus("OLAY #" + eventCount + ": " + reason);
+                captureAndSend(eventCount, tile, reason);
+                startVideo(tile, 8);
             }
         }
     }
@@ -411,62 +456,66 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void captureAndSend(int ev, String reason) {
+    /** Sadece tetiklenen kameranin karesini kaydeder + uzaktan bildirim. */
+    private void captureAndSend(int ev, int tile, String reason) {
         new Thread(() -> {
-            String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
-            File mainPhoto = null;
-            for (int i = 0; i < TILE_COUNT; i++) {
-                Bitmap bmp = grab(i);
-                if (bmp == null) continue;
+            Bitmap bmp = grab(tile);
+            File saved = null;
+            if (bmp != null) {
                 try {
-                    File f = new File(photoDir, "k" + (i + 1) + "_olay" + ev + "_" + ts + ".jpg");
+                    String cam = AVM_NAMES[map[tile] - 1];
+                    String ts = new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
+                    File f = new File(photoDir, cam + "_olay" + ev + "_" + ts + ".jpg");
                     FileOutputStream fos = new FileOutputStream(f);
                     bmp.compress(Bitmap.CompressFormat.JPEG, 85, fos);
                     fos.close();
-                    if (mainPhoto == null || TILE_NAMES[i].equals("On")) mainPhoto = f;
+                    saved = f;
                     appendEvent(f.getName());
+                    Store.trim(photoDir, videoDir);
                 } catch (Throwable ignored) {
                 }
             }
             if (ntfy != null && ntfy.configured()) {
                 String when = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
                 String cap = "OLAY #" + ev + " | " + reason + " | " + when;
-                String r;
-                if (mainPhoto != null) {
-                    r = ntfy.sendPhoto(mainPhoto, "Hareket #" + ev, cap, 4);
-                } else {
-                    r = ntfy.sendMessage("Hareket #" + ev, cap, 4);
-                }
+                String r = saved != null
+                        ? ntfy.sendPhoto(saved, "Hareket #" + ev, cap, 4)
+                        : ntfy.sendMessage("Hareket #" + ev, cap, 4);
                 setStatus("ntfy: " + shortStr(r));
             }
             notifyEvent(reason);
         }).start();
     }
 
-    private void startTimedVideo(int seconds) {
+    /** channel: -1 = tum kanallar, >=0 = sadece o ekran kutlesi. */
+    private void startVideo(int tile, int seconds) {
         if (recording) {
             setStatus("Zaten video kaydediliyor.");
             return;
         }
         recording = true;
-        videoThread = new Thread(() -> recordLoop(seconds));
-        videoThread.start();
+        new Thread(() -> recordLoop(tile, seconds)).start();
     }
 
-    private void recordLoop(int seconds) {
+    private void recordLoop(int tile, int seconds) {
         String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
         VideoRecorder[] recs = new VideoRecorder[TILE_COUNT];
-        for (int i = 0; i < TILE_COUNT; i++) {
-            File f = new File(videoDir, "k" + (i + 1) + "_" + ts + ".mp4");
+        int from = tile < 0 ? 0 : tile;
+        int to = tile < 0 ? TILE_COUNT - 1 : tile;
+        for (int i = from; i <= to; i++) {
+            String cam = AVM_NAMES[map[i] - 1];
+            File f = new File(videoDir, cam + "_" + ts + ".mp4");
             recs[i] = new VideoRecorder(f, VIDEO_W, VIDEO_H, VIDEO_FPS, 1_200_000);
             recs[i].start();
         }
-        setStatus("Video kaydi basladi (" + seconds + "sn, 4 kanal)...");
+        setStatus("Video: " + (tile < 0 ? "4 kanal" : AVM_NAMES[map[tile] - 1])
+                + " / " + seconds + "sn");
+
         long endAt = System.currentTimeMillis() + seconds * 1000L;
         long frameGap = 1000L / VIDEO_FPS;
         while (System.currentTimeMillis() < endAt && recording) {
             long t0 = System.currentTimeMillis();
-            for (int i = 0; i < TILE_COUNT; i++) {
+            for (int i = from; i <= to; i++) {
                 Bitmap bmp = null;
                 try {
                     TextureView tv = views[i];
@@ -485,13 +534,13 @@ public class MainActivity extends Activity {
                 }
             }
         }
-        for (int i = 0; i < TILE_COUNT; i++) recs[i].stop();
+        for (int i = from; i <= to; i++) {
+            if (recs[i] != null) recs[i].stop();
+        }
         recording = false;
-        setStatus("Video kaydi bitti (" + seconds + "sn). Klasor: " + videoDir);
-    }
-
-    private void stopVideo() {
-        recording = false;
+        int deleted = Store.trim(photoDir, videoDir);
+        setStatus("Video bitti. Kullanilan=" + Store.human(Store.sizeOf(photoDir) + Store.sizeOf(videoDir))
+                + (deleted > 0 ? " | " + deleted + " eski dosya silindi" : ""));
     }
 
     private void appendEvent(String name) {
@@ -525,7 +574,7 @@ public class MainActivity extends Activity {
                     ? new Notification.Builder(this, "nobetci")
                     : new Notification.Builder(this);
             b.setSmallIcon(android.R.drawable.ic_menu_camera)
-                    .setContentTitle("Aracinizda hareket algilandi")
+                    .setContentTitle("Aracinizda hareket: " + reason.split(" kamerada")[0])
                     .setContentText(reason)
                     .setAutoCancel(true)
                     .setContentIntent(pi);
@@ -544,6 +593,7 @@ public class MainActivity extends Activity {
         super.onDestroy();
         ui.removeCallbacks(sampleTask);
         ui.removeCallbacks(watchdog);
+        ui.removeCallbacks(trimTask);
         recording = false;
         avm.close();
     }
