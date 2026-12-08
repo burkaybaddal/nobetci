@@ -1,469 +1,395 @@
 package io.burkay.kesif;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.SurfaceTexture;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
-import android.os.HandlerThread;
 import android.os.Looper;
 import android.util.DisplayMetrics;
-import android.view.PixelCopy;
+import android.view.Gravity;
 import android.view.TextureView;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileOutputStream;
-import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
-import dalvik.system.PathClassLoader;
-
 public class MainActivity extends Activity {
 
-    private static final String AVMCAM = "android.hardware.AVMCamera";
-    private static final String BMMINFO = "android.hardware.BmmCameraInfo";
+    private static final int CH_COUNT = 4;
+    private static final String[] CH_NAMES = {"1 On", "2 Sag", "3 Arka", "4 Sol"};
 
-    private static final String[] JARS = {
-            "/system/framework/bmmcamera.jar",
-            "/system_ext/framework/bmmcamera.jar",
-            "/vendor/framework/bmmcamera.jar"
-    };
-    private static final String[] LIBS = {
-            "/system/lib64:/vendor/lib64",
-            "/vendor/lib64:/system/lib64",
-            "/system/lib:/vendor/lib"
-    };
-    private static final String[] TAGS = {
-            "avm:1", "avm:2", "avm:3", "avm:4", "avm:5",
-            "pano_h", "avm:0", "avm:6"
-    };
+    private final BydAvm avm = new BydAvm();
+    private final TextureView[] views = new TextureView[CH_COUNT];
+    private final Bitmap[] prevTiny = new Bitmap[CH_COUNT];
+    private final Handler ui = new Handler(Looper.getMainLooper());
 
-    private final StringBuilder log = new StringBuilder();
-    private TextView output;
-    private LinearLayout videoBox;
-    private ScrollView rootScroll;
-    private Handler bg;
-    private HandlerThread bgThread;
+    private TextView statusBar;
+    private LinearLayout grid;
+    private Button sentryBtn;
+    private SeekBar sensBar;
+    private boolean started = false;
+    private boolean sentryOn = false;
+    private int eventCount = 0;
+    private long lastEventMs = 0;
+    private File outDir;
 
-    private ClassLoader loader;
-    private Class<?> avmClass;
-    private Class<?> infoClass;
-    private Object camera;
-    private final List<TextureView> views = new ArrayList<>();
+    private final Runnable sampleTask = new Runnable() {
+        @Override
+        public void run() {
+            if (!sentryOn) return;
+            sampleAndDetect();
+            ui.postDelayed(this, 900);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        bgThread = new HandlerThread("kesif");
-        bgThread.start();
-        bg = new Handler(bgThread.getLooper());
+        outDir = new File(getExternalFilesDir(null), "nobetci");
+        if (!outDir.exists()) outDir.mkdirs();
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
 
         LinearLayout bar = new LinearLayout(this);
         Button start = new Button(this);
-        start.setText("AVM Baslat");
+        start.setText("Baslat");
         Button stop = new Button(this);
-        stop.setText("Kapat");
-        Button save = new Button(this);
-        save.setText("Log+Ekran Kaydet");
+        stop.setText("Durdur");
+        sentryBtn = new Button(this);
+        sentryBtn.setText("Nobetci: KAPALI");
+        Button snap = new Button(this);
+        snap.setText("Kare Al");
         bar.addView(start);
         bar.addView(stop);
-        bar.addView(save);
+        bar.addView(sentryBtn);
+        bar.addView(snap);
 
-        output = new TextView(this);
-        output.setTextSize(10f);
-        output.setTextIsSelectable(true);
+        statusBar = new TextView(this);
+        statusBar.setTextSize(11f);
+        statusBar.setText("Hazir. Baslat'a dokun.");
+        statusBar.setPadding(12, 6, 12, 6);
 
-        videoBox = new LinearLayout(this);
-        videoBox.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout sensRow = new LinearLayout(this);
+        sensRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView sensLabel = new TextView(this);
+        sensLabel.setText("Hassasiyet: ");
+        sensLabel.setTextSize(12f);
+        sensBar = new SeekBar(this);
+        sensBar.setMax(100);
+        sensBar.setProgress(25);
+        sensRow.addView(sensLabel);
+        sensRow.addView(sensBar, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        rootScroll = new ScrollView(this);
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.addView(output, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        content.addView(videoBox, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        rootScroll.addView(content);
+        grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
 
-        root.addView(bar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(rootScroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < CH_COUNT; i++) {
+            View tile = makeTile(i);
+            ((LinearLayout) (i < 2 ? row1 : row2)).addView(tile,
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        }
+        grid.addView(row1, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        grid.addView(row2, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(grid);
+
+        root.addView(bar);
+        root.addView(statusBar);
+        root.addView(sensRow);
+        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         setContentView(root);
 
-        start.setOnClickListener(v -> new Thread(this::probeAll).start());
-        stop.setOnClickListener(v -> new Thread(this::closeCamera).start());
-        save.setOnClickListener(v -> saveAll());
+        start.setOnClickListener(v -> startAll());
+        stop.setOnClickListener(v -> stopAll());
+        snap.setOnClickListener(v -> captureAll("elle"));
+        sentryBtn.setOnClickListener(v -> toggleSentry());
+
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 9);
+        }
+        createChannel();
     }
 
-    private void appendLog(String s) {
-        runOnUiThread(() -> {
-            log.append(s).append('\n');
-            output.setText(log.toString());
-        });
-    }
+    private View makeTile(int idx) {
+        FrameLayout box = new FrameLayout(this);
 
-    private void probeAll() {
-        log.setLength(0);
-        runOnUiThread(() -> {
-            output.setText("");
-            videoBox.removeAllViews();
-            views.clear();
-        });
-
-        appendLog("=== BYD AVM KESIF v4 " + new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date()) + " ===");
-        appendLog("Model: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL + " / API " + android.os.Build.VERSION.SDK_INT);
-
-        resolveLoader();
-        if (avmClass == null) {
-            appendLog("AVMCamera BULUNAMADI.");
-            return;
-        }
-
-        resolveInfoClass();
-        dumpMethods(AVMCAM, avmClass);
-        if (infoClass != null) dumpMethods(BMMINFO, infoClass);
-
-        List<Integer> ids = resolveIds();
-        if (ids.isEmpty()) {
-            appendLog("Gecerli kamera id bulunamadi.");
-            return;
-        }
-        appendLog("Aday id listesi: " + ids);
-
-        Integer openedId = null;
-        for (Integer id : ids) {
-            appendLog("--- open(" + id + ") deneniyor ---");
-            try {
-                Object obj = avmClass.getMethod("open", int.class).invoke(null, id);
-                if (obj == null) {
-                    appendLog("open(" + id + ") -> null");
-                    continue;
-                }
-                camera = obj;
-                openedId = id;
-                appendLog("open(" + id + ") -> OK");
-                break;
-            } catch (Throwable t) {
-                appendLog("open(" + id + ") HATA: " + root(t));
+        TextureView tv = new TextureView(this);
+        views[idx] = tv;
+        tv.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            @Override
+            public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) {
+                if (!avm.isOpen()) return;
+                boolean ok = avm.addTexture(st, idx + 1);
+                setStatus("Kanal " + (idx + 1) + " baglandi=" + ok);
             }
-        }
 
-        if (camera == null) {
-            appendLog("Hicbir kamera acilamadi.");
-            return;
-        }
-        appendLog("Acik kamera id = " + openedId);
-
-        startPreviews();
-    }
-
-    private void resolveLoader() {
-        ClassLoader parent = getClassLoader();
-        appendLog("");
-        appendLog("== SINIF YUKLEYICI ==");
-        try {
-            avmClass = Class.forName(AVMCAM, false, parent);
-            loader = parent;
-            appendLog("AVMCamera uygulama yukleyicisinde bulundu.");
-            return;
-        } catch (Throwable t) {
-            appendLog("Uygulama yukleyicisi bulamadi: " + root(t));
-        }
-        for (String jar : JARS) {
-            File f = new File(jar);
-            appendLog("Jar adayi: " + jar + " var=" + f.exists());
-            if (!f.exists()) continue;
-            for (String lib : LIBS) {
-                try {
-                    PathClassLoader pcl = new PathClassLoader(jar, lib, parent);
-                    avmClass = Class.forName(AVMCAM, false, pcl);
-                    loader = pcl;
-                    appendLog("BASARILI: " + jar + " (lib=" + lib + ")");
-                    return;
-                } catch (Throwable t) {
-                    appendLog("  denendi lib=" + lib + " -> " + root(t));
-                }
+            @Override
+            public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) {
             }
-        }
-    }
 
-    private void resolveInfoClass() {
-        try {
-            infoClass = Class.forName(BMMINFO, false, loader);
-            appendLog("BmmCameraInfo yuklendi.");
-        } catch (Throwable t) {
-            infoClass = null;
-            appendLog("BmmCameraInfo yuklenemedi: " + root(t));
-        }
-    }
-
-    private void dumpMethods(String name, Class<?> c) {
-        appendLog("");
-        appendLog("== " + name + " metodlari ==");
-        try {
-            for (Method m : c.getDeclaredMethods()) {
-                StringBuilder sb = new StringBuilder();
-                if (Modifier.isStatic(m.getModifiers())) sb.append("static ");
-                sb.append(m.getReturnType().getSimpleName()).append(' ').append(m.getName()).append('(');
-                Class<?>[] ps = m.getParameterTypes();
-                for (int i = 0; i < ps.length; i++) {
-                    if (i > 0) sb.append(", ");
-                    sb.append(ps[i].getSimpleName());
-                }
-                sb.append(')');
-                appendLog("  " + sb);
+            @Override
+            public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
+                return true;
             }
-        } catch (Throwable t) {
-            appendLog("  hata: " + root(t));
-        }
-    }
 
-    private List<Integer> resolveIds() {
-        List<Integer> ids = new ArrayList<>();
-        appendLog("");
-        appendLog("== KAMERA ID COZUMU ==");
-
-        List<String> tags = new ArrayList<>();
-        if (infoClass != null) {
-            try {
-                Method m = infoClass.getMethod("getValidCameraTag");
-                Object r = (Modifier.isStatic(m.getModifiers()))
-                        ? m.invoke(null)
-                        : m.invoke(infoClass.getDeclaredConstructor().newInstance());
-                appendLog("getValidCameraTag() = " + describe(r));
-                if (r instanceof Iterable) {
-                    for (Object o : (Iterable<?>) r) {
-                        if (o != null) tags.add(String.valueOf(o));
-                    }
-                }
-            } catch (Throwable t) {
-                appendLog("getValidCameraTag hata: " + root(t));
-            }
-        }
-        for (String t : TAGS) if (!tags.contains(t)) tags.add(t);
-
-        if (infoClass != null) {
-            for (String tag : tags) {
-                try {
-                    Method idm = infoClass.getMethod("getCameraId", String.class);
-                    Object r = invokeMaybeStatic(idm, tag);
-                    appendLog("BmmCameraInfo.getCameraId(\"" + tag + "\") = " + r);
-                    if (r instanceof Number) {
-                        int v = ((Number) r).intValue();
-                        if (v >= 0 && !ids.contains(v)) ids.add(v);
-                    }
-                } catch (Throwable t) {
-                    appendLog("BmmCameraInfo.getCameraId(\"" + tag + "\") hata: " + root(t));
-                }
-            }
-            for (String tag : tags) {
-                try {
-                    Method vm = infoClass.getMethod("isValidCamera", String.class);
-                    Object r = invokeMaybeStatic(vm, tag);
-                    appendLog("BmmCameraInfo.isValidCamera(\"" + tag + "\") = " + r);
-                } catch (Throwable t) {
-                    appendLog("isValidCamera(\"" + tag + "\") hata: " + root(t));
-                }
-            }
-        }
-
-        if (ids.isEmpty()) {
-            try {
-                Method m = avmClass.getMethod("getLocalCamera", int.class);
-                for (int i = 0; i < 8; i++) {
-                    Object r;
-                    if (Modifier.isStatic(m.getModifiers())) r = m.invoke(null, i);
-                    else {
-                        appendLog("getLocalCamera ornek metodu; open olmadan cagrilamaz.");
-                        break;
-                    }
-                    appendLog("AVMCamera.getLocalCamera(" + i + ") = " + describe(r));
-                }
-            } catch (Throwable t) {
-                appendLog("getLocalCamera hata: " + root(t));
-            }
-        }
-
-        if (ids.isEmpty()) {
-            for (int i = 0; i < 8; i++) ids.add(i);
-            appendLog("id bulunamadi; 0..7 siralanacak.");
-        }
-        return ids;
-    }
-
-    private Object invokeMaybeStatic(Method m, Object arg) throws Exception {
-        if (Modifier.isStatic(m.getModifiers())) return m.invoke(null, arg);
-        Object inst = infoClass.getDeclaredConstructor().newInstance();
-        return m.invoke(inst, arg);
-    }
-
-    private void startPreviews() {
-        appendLog("");
-        appendLog("== 5 KANAL ONIZLEME ==");
-        DisplayMetrics dm = getResources().getDisplayMetrics();
-        int w = dm.widthPixels;
-        int h = (int) (dm.heightPixels * 0.42f);
-
-        runOnUiThread(() -> {
-            for (int ch = 1; ch <= 5; ch++) {
-                LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.VERTICAL);
-                TextView label = new TextView(this);
-                label.setText("Kanal " + ch);
-                label.setTextSize(12f);
-                TextureView tv = new TextureView(this);
-                final int channel = ch;
-                tv.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
-                    @Override
-                    public void onSurfaceTextureAvailable(SurfaceTexture st, int width, int height) {
-                        bg.post(() -> addTexture(channel, st));
-                    }
-
-                    @Override
-                    public void onSurfaceTextureSizeChanged(SurfaceTexture st, int width, int height) {
-                    }
-
-                    @Override
-                    public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
-                        return true;
-                    }
-
-                    @Override
-                    public void onSurfaceTextureUpdated(SurfaceTexture st) {
-                    }
-                });
-                row.addView(label);
-                row.addView(tv, new LinearLayout.LayoutParams(w, h));
-                videoBox.addView(row);
-                views.add(tv);
+            @Override
+            public void onSurfaceTextureUpdated(SurfaceTexture st) {
             }
         });
 
-        bg.postDelayed(() -> {
-            try {
-                avmClass.getMethod("startPreview").invoke(camera);
-                appendLog("startPreview() OK");
-            } catch (Throwable t) {
-                appendLog("startPreview HATA: " + root(t));
-            }
-        }, 1500);
+        TextView label = new TextView(this);
+        label.setText(CH_NAMES[idx]);
+        label.setTextSize(12f);
+        label.setPadding(8, 4, 8, 4);
+        label.setTextColor(0xFFFFFFFF);
+
+        box.addView(tv, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        box.addView(label);
+        box.setPadding(2, 2, 2, 2);
+        box.setOnClickListener(v -> openFullscreen(idx));
+        return box;
     }
 
-    private void addTexture(int channel, SurfaceTexture st) {
+    private void openFullscreen(int idx) {
+        TextureView src = views[idx];
+        if (src == null || src.getSurfaceTexture() == null) return;
+        setStatus("Tam ekran: " + CH_NAMES[idx] + " (demo)");
+    }
+
+    private void setStatus(String s) {
+        runOnUiThread(() -> statusBar.setText(s));
+    }
+
+    private void startAll() {
+        if (started) return;
+        String init = BydAvm.init();
+        if (!BydAvm.ready()) {
+            setStatus("Kamera koprusu yuklenemedi: " + init);
+            return;
+        }
+        boolean ok = avm.openFirst();
+        if (!ok) {
+            setStatus("Kamera acilamadi. id denemesi basarisiz.");
+            return;
+        }
+        started = true;
+        setStatus("Kamera id=" + avm.id() + " acildi. Kanallar baglaniyor...");
+
+        ui.postDelayed(() -> {
+            rebindTextures();
+            boolean s = avm.startPreview();
+            setStatus("Kamera id=" + avm.id() + " | preview=" + s + " | kayit klasoru: " + outDir);
+        }, 800);
+    }
+
+    private void rebindTextures() {
+        if (!avm.isOpen()) return;
+        for (int i = 0; i < CH_COUNT; i++) {
+            TextureView tv = views[i];
+            if (tv == null || !tv.isAvailable()) continue;
+            SurfaceTexture st = tv.getSurfaceTexture();
+            if (st == null) continue;
+            try {
+                st.setDefaultBufferSize(1280, 720);
+            } catch (Throwable ignored) {
+            }
+            boolean ok = avm.addTexture(st, i + 1);
+            setStatus("Kanal " + (i + 1) + " baglandi=" + ok);
+        }
+    }
+
+    private void stopAll() {
+        setSentry(false);
+        avm.close();
+        started = false;
+        setStatus("Durduruldu.");
+    }
+
+    private void toggleSentry() {
+        setSentry(!sentryOn);
+    }
+
+    private void setSentry(boolean on) {
+        sentryOn = on;
+        sentryBtn.setText(on ? "Nobetci: ACIK" : "Nobetci: KAPALI");
+        if (on) {
+            if (!started) startAll();
+            for (int i = 0; i < CH_COUNT; i++) prevTiny[i] = null;
+            ui.removeCallbacks(sampleTask);
+            ui.postDelayed(sampleTask, 1200);
+            setStatus("Nobetci aktif. Hareket bekleniyor...");
+        } else {
+            ui.removeCallbacks(sampleTask);
+        }
+    }
+
+    private double threshold() {
+        int p = sensBar.getProgress();
+        return 0.055 - (p / 100.0) * 0.05; // %25 -> ~0.042
+    }
+
+    private void sampleAndDetect() {
+        if (!started) return;
+        double worst = 0;
+        int worstCh = -1;
+        for (int i = 0; i < CH_COUNT; i++) {
+            TextureView tv = views[i];
+            if (tv == null || !tv.isAvailable()) continue;
+            Bitmap tiny;
+            try {
+                tiny = tv.getBitmap(48, 27);
+            } catch (Throwable t) {
+                continue;
+            }
+            if (tiny == null) continue;
+            Bitmap prev = prevTiny[i];
+            double d = diff(prev, tiny);
+            prevTiny[i] = tiny;
+            if (d > worst) {
+                worst = d;
+                worstCh = i;
+            }
+        }
+        if (worst > threshold()) {
+            long now = System.currentTimeMillis();
+            if (now - lastEventMs > 5000) {
+                lastEventMs = now;
+                eventCount++;
+                String reason = "Hareket (kanal " + (worstCh + 1) + ", skor=" + String.format(Locale.US, "%.3f", worst) + ")";
+                setStatus("OLAY #" + eventCount + ": " + reason);
+                captureAll("olay" + eventCount);
+                notifyEvent(reason);
+            }
+        }
+    }
+
+    private double diff(Bitmap a, Bitmap b) {
+        if (a == null || b == null) return 0;
+        if (a.getWidth() != b.getWidth() || a.getHeight() != b.getHeight()) return 1;
+        int w = a.getWidth();
+        int h = a.getHeight();
+        long sum = 0;
+        int count = 0;
+        for (int y = 0; y < h; y += 2) {
+            for (int x = 0; x < w; x += 2) {
+                int p1 = a.getPixel(x, y);
+                int p2 = b.getPixel(x, y);
+                sum += Math.abs(((p1 >> 16) & 0xFF) - ((p2 >> 16) & 0xFF));
+                sum += Math.abs(((p1 >> 8) & 0xFF) - ((p2 >> 8) & 0xFF));
+                sum += Math.abs((p1 & 0xFF) - (p2 & 0xFF));
+                count += 3;
+            }
+        }
+        if (count == 0) return 0;
+        return (sum / (double) count) / 255.0;
+    }
+
+    private void captureAll(String tag) {
+        for (int i = 0; i < CH_COUNT; i++) {
+            final int ch = i;
+            TextureView tv = views[i];
+            if (tv == null || !tv.isAvailable()) continue;
+            Bitmap bmp;
+            try {
+                bmp = tv.getBitmap(960, 540);
+            } catch (Throwable t) {
+                continue;
+            }
+            if (bmp == null) continue;
+            final Bitmap out = bmp;
+            new Thread(() -> saveJpeg(out, ch, tag)).start();
+        }
+    }
+
+    private void saveJpeg(Bitmap bmp, int ch, String tag) {
         try {
-            st.setDefaultBufferSize(1280, 720);
+            String ts = new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
+            File f = new File(outDir, "k" + (ch + 1) + "_" + tag + "_" + ts + ".jpg");
+            FileOutputStream fos = new FileOutputStream(f);
+            bmp.compress(Bitmap.CompressFormat.JPEG, 85, fos);
+            fos.close();
+            appendEvent(f.getName());
+            runOnUiThread(() -> Toast.makeText(this, "Kaydedildi: " + f.getName(), Toast.LENGTH_SHORT).show());
+        } catch (Throwable t) {
+            runOnUiThread(() -> Toast.makeText(this, "Kayit hata: " + t, Toast.LENGTH_SHORT).show());
+        }
+    }
+
+    private void appendEvent(String name) {
+        try {
+            File f = new File(outDir, "olaylar.txt");
+            FileOutputStream fos = new FileOutputStream(f, true);
+            String line = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date())
+                    + "  " + name + "\n";
+            fos.write(line.getBytes("UTF-8"));
+            fos.close();
         } catch (Throwable ignored) {
         }
+    }
+
+    private void createChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            NotificationChannel ch = new NotificationChannel(
+                    "nobetci", "Nobetci", NotificationManager.IMPORTANCE_HIGH);
+            nm.createNotificationChannel(ch);
+        }
+    }
+
+    private void notifyEvent(String reason) {
         try {
-            Method m = avmClass.getMethod("addTexture", SurfaceTexture.class, int.class);
-            Object r = m.invoke(camera, st, channel);
-            appendLog("addTexture(kanal " + channel + ") -> " + r);
-        } catch (Throwable t) {
-            appendLog("addTexture(kanal " + channel + ") HATA: " + root(t));
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            Intent i = new Intent(this, MainActivity.class);
+            PendingIntent pi = PendingIntent.getActivity(this, 0, i,
+                    Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+            Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                    ? new Notification.Builder(this, "nobetci")
+                    : new Notification.Builder(this);
+            b.setSmallIcon(android.R.drawable.ic_menu_camera)
+                    .setContentTitle("Aracinizda hareket algilandi")
+                    .setContentText(reason)
+                    .setAutoCancel(true)
+                    .setContentIntent(pi);
+            nm.notify(1001, b.build());
+        } catch (Throwable ignored) {
         }
-    }
-
-    private void closeCamera() {
-        if (camera == null) {
-            appendLog("Kamera zaten kapali.");
-            return;
-        }
-        try {
-            avmClass.getMethod("stopPreview").invoke(camera);
-            appendLog("stopPreview OK");
-        } catch (Throwable t) {
-            appendLog("stopPreview hata: " + root(t));
-        }
-        try {
-            avmClass.getMethod("close").invoke(camera);
-            appendLog("close OK");
-        } catch (Throwable t) {
-            appendLog("close hata: " + root(t));
-        }
-        camera = null;
-    }
-
-    private String describe(Object o) {
-        if (o == null) return "null";
-        if (o instanceof int[]) {
-            StringBuilder sb = new StringBuilder("[");
-            for (int v : (int[]) o) sb.append(v).append(' ');
-            return sb.append(']').toString();
-        }
-        if (o instanceof Object[]) {
-            StringBuilder sb = new StringBuilder("[");
-            for (Object v : (Object[]) o) sb.append(v).append(' ');
-            return sb.append(']').toString();
-        }
-        return String.valueOf(o);
-    }
-
-    private String root(Throwable t) {
-        Throwable c = t;
-        while (c.getCause() != null && c.getCause() != c) c = c.getCause();
-        return c.getClass().getSimpleName() + ": " + c.getMessage();
-    }
-
-    private void saveAll() {
-        new Thread(() -> {
-            try {
-                File dir = new File(getExternalFilesDir(null), "kesif");
-                if (!dir.exists()) dir.mkdirs();
-                long ts = System.currentTimeMillis();
-                File txt = new File(dir, "avm_log_" + ts + ".txt");
-                FileOutputStream fos = new FileOutputStream(txt);
-                fos.write(log.toString().getBytes("UTF-8"));
-                fos.close();
-                appendLog("Log kaydedildi: " + txt.getAbsolutePath());
-
-                final Bitmap bmp = Bitmap.createBitmap(
-                        Math.max(1, rootScroll.getWidth()), Math.max(1, rootScroll.getHeight()),
-                        Bitmap.Config.ARGB_8888);
-                final File png = new File(dir, "avm_ekran_" + ts + ".png");
-                PixelCopy.request(getWindow(), bmp, result -> {
-                    try {
-                        if (result == PixelCopy.SUCCESS) {
-                            FileOutputStream o = new FileOutputStream(png);
-                            bmp.compress(Bitmap.CompressFormat.PNG, 100, o);
-                            o.close();
-                            appendLog("Ekran kaydedildi: " + png.getAbsolutePath());
-                        } else {
-                            appendLog("PixelCopy sonuc=" + result);
-                        }
-                    } catch (Throwable t) {
-                        appendLog("PNG hata: " + root(t));
-                    }
-                    toast("Kaydedildi: " + dir.getAbsolutePath());
-                }, new Handler(Looper.getMainLooper()));
-            } catch (Throwable t) {
-                appendLog("Kaydetme hata: " + root(t));
-            }
-        }).start();
-    }
-
-    private void toast(String s) {
-        runOnUiThread(() -> Toast.makeText(this, s, Toast.LENGTH_LONG).show());
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        closeCamera();
-        if (bgThread != null) bgThread.quitSafely();
+        ui.removeCallbacks(sampleTask);
+        avm.close();
     }
 }
