@@ -44,7 +44,10 @@ public class MainActivity extends Activity {
             "/vendor/lib64:/system/lib64",
             "/system/lib:/vendor/lib"
     };
-    private static final String[] NAMES = {"pano_h", "avm:1", "avm:2", "avm:3", "avm:4", "avm:5"};
+    private static final String[] TAGS = {
+            "avm:1", "avm:2", "avm:3", "avm:4", "avm:5",
+            "pano_h", "avm:0", "avm:6"
+    };
 
     private final StringBuilder log = new StringBuilder();
     private TextView output;
@@ -55,10 +58,9 @@ public class MainActivity extends Activity {
 
     private ClassLoader loader;
     private Class<?> avmClass;
+    private Class<?> infoClass;
     private Object camera;
     private final List<TextureView> views = new ArrayList<>();
-    private final int[] viewChannels = new int[8];
-    private int viewCount = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -121,49 +123,51 @@ public class MainActivity extends Activity {
             output.setText("");
             videoBox.removeAllViews();
             views.clear();
-            viewCount = 0;
         });
 
-        appendLog("=== BMM/AVM KESIF v3 " + new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date()) + " ===");
+        appendLog("=== BYD AVM KESIF v4 " + new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date()) + " ===");
         appendLog("Model: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL + " / API " + android.os.Build.VERSION.SDK_INT);
 
         resolveLoader();
-
         if (avmClass == null) {
-            appendLog("AVMCamera sinifi BULUNAMADI. BMM yolu bu aracta farkli olabilir.");
+            appendLog("AVMCamera BULUNAMADI.");
             return;
         }
 
-        dumpClassMethods(AVMCAM, avmClass);
-        try {
-            Class<?> info = Class.forName(BMMINFO, false, loader);
-            dumpClassMethods(BMMINFO, info);
-        } catch (Throwable t) {
-            appendLog(BMMINFO + " yuklenemedi: " + t);
-        }
+        resolveInfoClass();
+        dumpMethods(AVMCAM, avmClass);
+        if (infoClass != null) dumpMethods(BMMINFO, infoClass);
 
-        logCameraIds();
-
-        Integer id = firstValidCameraId();
-        if (id == null) {
+        List<Integer> ids = resolveIds();
+        if (ids.isEmpty()) {
             appendLog("Gecerli kamera id bulunamadi.");
             return;
         }
-        appendLog("Kullanilacak kamera id = " + id);
+        appendLog("Aday id listesi: " + ids);
 
-        try {
-            Method open = avmClass.getMethod("open", int.class);
-            Object obj = open.invoke(null, id);
-            if (obj == null) {
-                appendLog("AVMCamera.open(" + id + ") -> null");
-                return;
+        Integer openedId = null;
+        for (Integer id : ids) {
+            appendLog("--- open(" + id + ") deneniyor ---");
+            try {
+                Object obj = avmClass.getMethod("open", int.class).invoke(null, id);
+                if (obj == null) {
+                    appendLog("open(" + id + ") -> null");
+                    continue;
+                }
+                camera = obj;
+                openedId = id;
+                appendLog("open(" + id + ") -> OK");
+                break;
+            } catch (Throwable t) {
+                appendLog("open(" + id + ") HATA: " + root(t));
             }
-            camera = obj;
-            appendLog("AVMCamera.open(" + id + ") -> OK");
-        } catch (Throwable t) {
-            appendLog("open HATA: " + root(t));
+        }
+
+        if (camera == null) {
+            appendLog("Hicbir kamera acilamadi.");
             return;
         }
+        appendLog("Acik kamera id = " + openedId);
 
         startPreviews();
     }
@@ -175,20 +179,19 @@ public class MainActivity extends Activity {
         try {
             avmClass = Class.forName(AVMCAM, false, parent);
             loader = parent;
-            appendLog("AVMCamera uygulama yukleyicisiyle gorunuyor (bootclasspath).");
+            appendLog("AVMCamera uygulama yukleyicisinde bulundu.");
             return;
         } catch (Throwable t) {
             appendLog("Uygulama yukleyicisi bulamadi: " + root(t));
         }
         for (String jar : JARS) {
             File f = new File(jar);
-            appendLog("Jar adayi: " + jar + " varMi=" + f.exists());
+            appendLog("Jar adayi: " + jar + " var=" + f.exists());
             if (!f.exists()) continue;
             for (String lib : LIBS) {
                 try {
                     PathClassLoader pcl = new PathClassLoader(jar, lib, parent);
-                    Class<?> c = Class.forName(AVMCAM, false, pcl);
-                    avmClass = c;
+                    avmClass = Class.forName(AVMCAM, false, pcl);
                     loader = pcl;
                     appendLog("BASARILI: " + jar + " (lib=" + lib + ")");
                     return;
@@ -199,13 +202,23 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void dumpClassMethods(String name, Class<?> c) {
+    private void resolveInfoClass() {
+        try {
+            infoClass = Class.forName(BMMINFO, false, loader);
+            appendLog("BmmCameraInfo yuklendi.");
+        } catch (Throwable t) {
+            infoClass = null;
+            appendLog("BmmCameraInfo yuklenemedi: " + root(t));
+        }
+    }
+
+    private void dumpMethods(String name, Class<?> c) {
         appendLog("");
         appendLog("== " + name + " metodlari ==");
         try {
             for (Method m : c.getDeclaredMethods()) {
                 StringBuilder sb = new StringBuilder();
-                sb.append(Modifier.isStatic(m.getModifiers()) ? "static " : "");
+                if (Modifier.isStatic(m.getModifiers())) sb.append("static ");
                 sb.append(m.getReturnType().getSimpleName()).append(' ').append(m.getName()).append('(');
                 Class<?>[] ps = m.getParameterTypes();
                 for (int i = 0; i < ps.length; i++) {
@@ -216,60 +229,87 @@ public class MainActivity extends Activity {
                 appendLog("  " + sb);
             }
         } catch (Throwable t) {
-            appendLog("  metod listesi hata: " + root(t));
+            appendLog("  hata: " + root(t));
         }
     }
 
-    private void logCameraIds() {
+    private List<Integer> resolveIds() {
+        List<Integer> ids = new ArrayList<>();
         appendLog("");
-        appendLog("== KAMERA ID'LERI ==");
-        for (String n : NAMES) {
+        appendLog("== KAMERA ID COZUMU ==");
+
+        List<String> tags = new ArrayList<>();
+        if (infoClass != null) {
             try {
-                Object r = avmClass.getMethod("getCameraId", String.class).invoke(null, n);
-                appendLog("  getCameraId(\"" + n + "\") = " + r);
+                Method m = infoClass.getMethod("getValidCameraTag");
+                Object r = (Modifier.isStatic(m.getModifiers()))
+                        ? m.invoke(null)
+                        : m.invoke(infoClass.getDeclaredConstructor().newInstance());
+                appendLog("getValidCameraTag() = " + describe(r));
+                if (r instanceof Iterable) {
+                    for (Object o : (Iterable<?>) r) {
+                        if (o != null) tags.add(String.valueOf(o));
+                    }
+                }
             } catch (Throwable t) {
-                appendLog("  getCameraId(\"" + n + "\") HATA: " + root(t));
+                appendLog("getValidCameraTag hata: " + root(t));
             }
         }
-        try {
-            Method m = avmClass.getMethod("getCameraIdList");
-            Object r = m.invoke(null);
-            appendLog("  getCameraIdList() = " + describe(r));
-            if (r instanceof int[]) {
-                StringBuilder sb = new StringBuilder("  int[]: ");
-                for (int v : (int[]) r) sb.append(v).append(' ');
-                appendLog(sb.toString());
+        for (String t : TAGS) if (!tags.contains(t)) tags.add(t);
+
+        if (infoClass != null) {
+            for (String tag : tags) {
+                try {
+                    Method idm = infoClass.getMethod("getCameraId", String.class);
+                    Object r = invokeMaybeStatic(idm, tag);
+                    appendLog("BmmCameraInfo.getCameraId(\"" + tag + "\") = " + r);
+                    if (r instanceof Number) {
+                        int v = ((Number) r).intValue();
+                        if (v >= 0 && !ids.contains(v)) ids.add(v);
+                    }
+                } catch (Throwable t) {
+                    appendLog("BmmCameraInfo.getCameraId(\"" + tag + "\") hata: " + root(t));
+                }
             }
-        } catch (Throwable t) {
-            appendLog("  getCameraIdList() HATA/yok: " + root(t));
+            for (String tag : tags) {
+                try {
+                    Method vm = infoClass.getMethod("isValidCamera", String.class);
+                    Object r = invokeMaybeStatic(vm, tag);
+                    appendLog("BmmCameraInfo.isValidCamera(\"" + tag + "\") = " + r);
+                } catch (Throwable t) {
+                    appendLog("isValidCamera(\"" + tag + "\") hata: " + root(t));
+                }
+            }
         }
+
+        if (ids.isEmpty()) {
+            try {
+                Method m = avmClass.getMethod("getLocalCamera", int.class);
+                for (int i = 0; i < 8; i++) {
+                    Object r;
+                    if (Modifier.isStatic(m.getModifiers())) r = m.invoke(null, i);
+                    else {
+                        appendLog("getLocalCamera ornek metodu; open olmadan cagrilamaz.");
+                        break;
+                    }
+                    appendLog("AVMCamera.getLocalCamera(" + i + ") = " + describe(r));
+                }
+            } catch (Throwable t) {
+                appendLog("getLocalCamera hata: " + root(t));
+            }
+        }
+
+        if (ids.isEmpty()) {
+            for (int i = 0; i < 8; i++) ids.add(i);
+            appendLog("id bulunamadi; 0..7 siralanacak.");
+        }
+        return ids;
     }
 
-    private Integer firstValidCameraId() {
-        try {
-            Method m = avmClass.getMethod("getCameraId", String.class);
-            for (String n : NAMES) {
-                try {
-                    Object r = m.invoke(null, n);
-                    if (r instanceof Number && ((Number) r).intValue() >= 0) {
-                        appendLog("Ilk gecerli: \"" + n + "\" -> " + r);
-                        return ((Number) r).intValue();
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-            try {
-                Object r = avmClass.getMethod("getCameraIdList").invoke(null);
-                if (r instanceof int[]) {
-                    int[] arr = (int[]) r;
-                    if (arr.length > 0) return arr[0];
-                }
-            } catch (Throwable ignored) {
-            }
-        } catch (Throwable t) {
-            appendLog("id cozumu hata: " + root(t));
-        }
-        return null;
+    private Object invokeMaybeStatic(Method m, Object arg) throws Exception {
+        if (Modifier.isStatic(m.getModifiers())) return m.invoke(null, arg);
+        Object inst = infoClass.getDeclaredConstructor().newInstance();
+        return m.invoke(inst, arg);
     }
 
     private void startPreviews() {
@@ -286,7 +326,7 @@ public class MainActivity extends Activity {
                 TextView label = new TextView(this);
                 label.setText("Kanal " + ch);
                 label.setTextSize(12f);
-                final TextureView tv = new TextureView(this);
+                TextureView tv = new TextureView(this);
                 final int channel = ch;
                 tv.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
                     @Override
@@ -389,6 +429,7 @@ public class MainActivity extends Activity {
                 FileOutputStream fos = new FileOutputStream(txt);
                 fos.write(log.toString().getBytes("UTF-8"));
                 fos.close();
+                appendLog("Log kaydedildi: " + txt.getAbsolutePath());
 
                 final Bitmap bmp = Bitmap.createBitmap(
                         Math.max(1, rootScroll.getWidth()), Math.max(1, rootScroll.getHeight()),
@@ -405,11 +446,10 @@ public class MainActivity extends Activity {
                             appendLog("PixelCopy sonuc=" + result);
                         }
                     } catch (Throwable t) {
-                        appendLog("PNG kaydetme hata: " + root(t));
+                        appendLog("PNG hata: " + root(t));
                     }
                     toast("Kaydedildi: " + dir.getAbsolutePath());
                 }, new Handler(Looper.getMainLooper()));
-                appendLog("Log kaydedildi: " + txt.getAbsolutePath());
             } catch (Throwable t) {
                 appendLog("Kaydetme hata: " + root(t));
             }
