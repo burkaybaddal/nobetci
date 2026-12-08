@@ -56,8 +56,8 @@ public class MainActivity extends Activity {
     private Button sentryBtn;
     private Button videoBtn;
     private SeekBar sensBar;
-    private EditText tokenEdit;
-    private EditText chatEdit;
+    private EditText topicEdit;
+    private EditText serverEdit;
 
     private boolean started = false;
     private boolean sentryOn = false;
@@ -69,7 +69,7 @@ public class MainActivity extends Activity {
     private volatile boolean recording = false;
     private Thread videoThread;
 
-    private TelegramBot telegram;
+    private Ntfy ntfy;
     private SharedPreferences prefs;
 
     private final Runnable sampleTask = new Runnable() {
@@ -98,7 +98,7 @@ public class MainActivity extends Activity {
         if (!videoDir.exists()) videoDir.mkdirs();
 
         prefs = getSharedPreferences("ayar", Context.MODE_PRIVATE);
-        loadTelegram();
+        loadNtfy();
 
         buildUi();
 
@@ -111,8 +111,9 @@ public class MainActivity extends Activity {
         ui.postDelayed(watchdog, 4000);
     }
 
-    private void loadTelegram() {
-        telegram = new TelegramBot(prefs.getString("tg_token", ""), prefs.getString("tg_chat", ""));
+    private void loadNtfy() {
+        ntfy = new Ntfy(prefs.getString("ntfy_server", "https://ntfy.sh"),
+                prefs.getString("ntfy_topic", ""));
     }
 
     private void buildUi() {
@@ -164,28 +165,30 @@ public class MainActivity extends Activity {
 
         LinearLayout tgRow = new LinearLayout(this);
         tgRow.setOrientation(LinearLayout.HORIZONTAL);
-        tokenEdit = new EditText(this);
-        tokenEdit.setHint("Telegram bot token");
-        tokenEdit.setTextSize(10f);
-        tokenEdit.setSingleLine(true);
-        tokenEdit.setInputType(InputType.TYPE_CLASS_TEXT);
-        chatEdit = new EditText(this);
-        chatEdit.setHint("chat id");
-        chatEdit.setTextSize(10f);
-        chatEdit.setSingleLine(true);
-        chatEdit.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.45f));
-        tokenEdit.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.55f));
+        serverEdit = new EditText(this);
+        serverEdit.setHint("https://ntfy.sh");
+        serverEdit.setTextSize(9f);
+        serverEdit.setSingleLine(true);
+        serverEdit.setInputType(InputType.TYPE_CLASS_TEXT);
+        topicEdit = new EditText(this);
+        topicEdit.setHint("ntfy konu adi (rastgele yaz)");
+        topicEdit.setTextSize(10f);
+        topicEdit.setSingleLine(true);
+        topicEdit.setInputType(InputType.TYPE_CLASS_TEXT);
+        serverEdit.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.35f));
+        topicEdit.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.65f));
         Button save = new Button(this);
         save.setText("Kaydet");
         Button test = new Button(this);
         test.setText("Test");
-        tgRow.addView(tokenEdit);
-        tgRow.addView(chatEdit);
+        tgRow.addView(serverEdit);
+        tgRow.addView(topicEdit);
         tgRow.addView(save);
         tgRow.addView(test);
 
-        tokenEdit.setText(prefs.getString("tg_token", ""));
-        chatEdit.setText(prefs.getString("tg_chat", ""));
+        String srv = prefs.getString("ntfy_server", "");
+        serverEdit.setText(srv.isEmpty() ? "https://ntfy.sh" : srv);
+        topicEdit.setText(prefs.getString("ntfy_topic", ""));
 
         root.addView(bar);
         root.addView(statusBar);
@@ -200,15 +203,15 @@ public class MainActivity extends Activity {
         videoBtn.setOnClickListener(v -> startTimedVideo(10));
         save.setOnClickListener(v -> {
             prefs.edit()
-                    .putString("tg_token", tokenEdit.getText().toString().trim())
-                    .putString("tg_chat", chatEdit.getText().toString().trim())
+                    .putString("ntfy_server", serverEdit.getText().toString().trim())
+                    .putString("ntfy_topic", topicEdit.getText().toString().trim())
                     .apply();
-            loadTelegram();
-            setStatus("Telegram ayari kaydedildi. configured=" + telegram.configured());
+            loadNtfy();
+            setStatus("ntfy ayari kaydedildi. konu=" + (ntfy.configured() ? "var" : "yok"));
         });
         test.setOnClickListener(v -> new Thread(() -> {
-            String r = telegram.sendMessage("Burkay test mesaji. Kamera nobetci hazir.");
-            setStatus("Telegram test: " + shortStr(r));
+            String r = ntfy.sendMessage("Burkay test", "Kamera nobetci hazir.", 3);
+            setStatus("ntfy test: " + shortStr(r));
         }).start());
     }
 
@@ -425,11 +428,16 @@ public class MainActivity extends Activity {
                 } catch (Throwable ignored) {
                 }
             }
-            if (telegram != null && telegram.configured() && mainPhoto != null) {
-                String cap = "OLAY #" + ev + " - " + reason + "\n" + new SimpleDateFormat(
-                        "yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date());
-                String r = telegram.sendPhoto(mainPhoto, cap);
-                setStatus("Telegram foto: " + shortStr(r));
+            if (ntfy != null && ntfy.configured()) {
+                String when = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
+                String cap = "OLAY #" + ev + " | " + reason + " | " + when;
+                String r;
+                if (mainPhoto != null) {
+                    r = ntfy.sendPhoto(mainPhoto, "Hareket #" + ev, cap, 4);
+                } else {
+                    r = ntfy.sendMessage("Hareket #" + ev, cap, 4);
+                }
+                setStatus("ntfy: " + shortStr(r));
             }
             notifyEvent(reason);
         }).start();

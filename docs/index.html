@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Burkay Nobetci</title>
+<meta name="theme-color" content="#0b1220" />
+<link rel="manifest" href="manifest.webmanifest" />
+<style>
+  :root{
+    --bg:#0b1220; --card:#151f33; --card2:#1c2942; --line:#27374f;
+    --text:#e8eef8; --muted:#93a4bf; --accent:#27c07c; --danger:#e5484d;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--bg);color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+  header{position:sticky;top:0;z-index:5;background:rgba(11,18,32,.95);
+    backdrop-filter:blur(8px);border-bottom:1px solid var(--line);
+    padding:10px 12px calc(10px + env(safe-area-inset-bottom)) 12px}
+  h1{font-size:16px;margin:0 0 8px;font-weight:600;display:flex;align-items:center;gap:8px}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--muted);display:inline-block}
+  .dot.on{background:var(--accent);box-shadow:0 0 8px var(--accent)}
+  .row{display:flex;gap:8px;align-items:center}
+  input{flex:1;min-width:0;background:var(--card);color:var(--text);
+    border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:14px}
+  button{background:var(--accent);color:#04160d;border:0;border-radius:10px;
+    padding:10px 14px;font-size:14px;font-weight:600;white-space:nowrap}
+  button.ghost{background:var(--card2);color:var(--text);border:1px solid var(--line)}
+  main{padding:12px;display:flex;flex-direction:column;gap:10px;
+    padding-bottom:calc(24px + env(safe-area-inset-bottom))}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+  .card .head{display:flex;justify-content:space-between;gap:8px;padding:10px 12px;
+    font-size:13px;color:var(--muted)}
+  .card .title{color:var(--text);font-weight:600;font-size:14px}
+  .card img{width:100%;display:block;background:#000;max-height:70vh;object-fit:contain;cursor:zoom-in}
+  .card .msg{padding:10px 12px;font-size:13px;color:var(--muted);white-space:pre-wrap}
+  .empty{color:var(--muted);text-align:center;padding:40px 16px;font-size:14px;line-height:1.5}
+  .hint{font-size:11px;color:var(--muted);margin-top:6px;line-height:1.5}
+  .lightbox{position:fixed;inset:0;background:rgba(0,0,0,.92);display:none;
+    align-items:center;justify-content:center;z-index:50;padding:0}
+  .lightbox img{max-width:100%;max-height:100%}
+  a.dl{color:var(--accent)}
+</style>
+</head>
+<body>
+<header>
+  <h1><span id="dot" class="dot"></span> Burkay Nobetci</h1>
+  <div class="row">
+    <input id="topic" placeholder="ntfy konu adi (aractakiyle ayni)" autocapitalize="off" />
+    <button id="save">Kaydet</button>
+    <button id="refresh" class="ghost">↻</button>
+  </div>
+  <div class="hint" id="hint">Araçtaki uygulamada yazdığın <b>konu adını</b> buraya gir. Aynı adda olmalı. Sonra Sağ üst ↻ ile yenile. Bildirim için: telefonda ntfy uygulamasını kurup aynı konuya abone ol.</div>
+</header>
+<main id="feed">
+  <div class="empty" id="empty">Henüz konu girilmemiş.<br/>Yukarıya konu adını yazıp Kaydet.</div>
+</main>
+<div class="lightbox" id="lightbox"><img id="lightimg" /></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const FEED = $('#feed'), EMPTY = $('#empty'), DOT = $('#dot');
+let timer = null;
+
+function server(){ return 'https://ntfy.sh'; }
+function topic(){ return localStorage.getItem('topic') || ''; }
+
+$('#topic').value = topic();
+$('#save').onclick = () => {
+  const t = $('#topic').value.trim().replace(/[^A-Za-z0-9_-]/g,'');
+  $('#topic').value = t;
+  localStorage.setItem('topic', t);
+  FEED.innerHTML = '';
+  poll();
+};
+$('#refresh').onclick = () => poll();
+
+$('#lightbox').onclick = () => { $('#lightbox').style.display='none'; };
+
+function openImg(url){
+  $('#lightimg').src = url;
+  $('#lightbox').style.display = 'flex';
+}
+
+async function poll(){
+  const t = topic();
+  if(!t){ return; }
+  try{
+    DOT.classList.add('on');
+    const url = server() + '/' + t + '/json?poll=1&since=all';
+    const res = await fetch(url, {cache:'no-store'});
+    const text = await res.text();
+    const items = [];
+    for(const line of text.trim().split('\n')){
+      if(!line) continue;
+      let o; try{ o = JSON.parse(line); }catch(e){ continue; }
+      if(o.event === 'message') items.push(o);
+    }
+    items.sort((a,b)=> (b.time||0)-(a.time||0));
+    render(items);
+    schedule();
+  }catch(err){
+    DOT.classList.remove('on');
+    EMPTY.style.display='block';
+    EMPTY.innerHTML = 'Bağlanamadı: ' + err + '<br/>İnternet ve konu adını kontrol et.';
+    schedule();
+  }
+}
+
+function schedule(){
+  if(timer) clearTimeout(timer);
+  timer = setTimeout(poll, 10000);
+}
+
+function fmt(ts){
+  if(!ts) return '';
+  const d = new Date(ts*1000);
+  const p = n => String(n).padStart(2,'0');
+  return `${p(d.getDate())}.${p(d.getMonth()+1)} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function render(items){
+  if(!items.length){
+    EMPTY.style.display='block';
+    EMPTY.textContent = 'Bu konuda henüz olay yok. Araçta nöbetçiyi aç ve hareket dene.';
+    return;
+  }
+  EMPTY.style.display='none';
+  FEED.innerHTML = '';
+  for(const it of items){
+    const card = document.createElement('div');
+    card.className = 'card';
+    const att = it.attachment;
+    const imgUrl = att && att.url ? att.url : null;
+    card.innerHTML = `
+      <div class="head"><span class="title">${esc(it.title||'Olay')}</span><span>${fmt(it.time)}</span></div>
+      ${imgUrl ? `<img src="${imgUrl}" loading="lazy" />` : ''}
+      ${it.message ? `<div class="msg">${esc(it.message)}</div>` : ''}
+    `;
+    if(imgUrl){
+      card.querySelector('img').onclick = () => openImg(imgUrl);
+    }
+    FEED.appendChild(card);
+  }
+}
+
+function esc(s){ return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+if('serviceWorker' in navigator){ navigator.serviceWorker.register('sw.js').catch(()=>{}); }
+poll();
+</script>
+</body>
+</html>

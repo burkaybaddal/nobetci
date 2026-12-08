@@ -1,0 +1,116 @@
+package io.burkay.kesif;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+
+/** ntfy.sh ile bildirim: mesaj (POST) ve fotograf eki (PUT). Hesap/token gerekmez. */
+public final class Ntfy {
+
+    private final String server;
+    private final String topic;
+
+    public Ntfy(String server, String topic) {
+        this.server = norm(server);
+        this.topic = topic == null ? "" : topic.trim();
+    }
+
+    private static String norm(String s) {
+        if (s == null || s.trim().isEmpty()) return "https://ntfy.sh";
+        String v = s.trim();
+        if (!v.startsWith("http")) v = "https://" + v;
+        while (v.endsWith("/")) v = v.substring(0, v.length() - 1);
+        return v;
+    }
+
+    public boolean configured() {
+        return !topic.isEmpty();
+    }
+
+    public String sendMessage(String title, String body, int priority) {
+        if (!configured()) return "konu bos";
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(server + "/" + topic).openConnection();
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(15000);
+            c.setRequestProperty("Title", enc(title));
+            c.setRequestProperty("Priority", String.valueOf(priority));
+            c.setRequestProperty("Tags", "camera");
+            OutputStream os = c.getOutputStream();
+            os.write(body.getBytes(StandardCharsets.UTF_8));
+            os.close();
+            String r = read(c);
+            return "ok(" + c.getResponseCode() + ") " + r;
+        } catch (Throwable t) {
+            return "hata: " + t;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    public String sendPhoto(File photo, String title, String caption, int priority) {
+        if (!configured()) return "konu bos";
+        if (photo == null || !photo.exists()) return "foto yok";
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(server + "/" + topic).openConnection();
+            c.setRequestMethod("PUT");
+            c.setDoOutput(true);
+            c.setConnectTimeout(20000);
+            c.setReadTimeout(40000);
+            c.setRequestProperty("Filename", photo.getName());
+            c.setRequestProperty("Title", enc(title));
+            c.setRequestProperty("Message", enc(caption));
+            c.setRequestProperty("Priority", String.valueOf(priority));
+            c.setRequestProperty("Tags", "camera");
+            c.setRequestProperty("Content-Type", "image/jpeg");
+            c.setFixedLengthStreamingMode((int) photo.length());
+            OutputStream os = c.getOutputStream();
+            FileInputStream fis = new FileInputStream(photo);
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = fis.read(buf)) > 0) os.write(buf, 0, n);
+            fis.close();
+            os.close();
+            String r = read(c);
+            return "ok(" + c.getResponseCode() + ") " + r;
+        } catch (Throwable t) {
+            return "hata: " + t;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private String read(HttpURLConnection c) throws Exception {
+        InputStream is;
+        try {
+            is = c.getInputStream();
+        } catch (Throwable t) {
+            is = c.getErrorStream();
+        }
+        if (is == null) return "";
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        byte[] b = new byte[4096];
+        int n;
+        while ((n = is.read(b)) > 0) bos.write(b, 0, n);
+        String s = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+        return s.length() > 160 ? s.substring(0, 160) : s;
+    }
+
+    private String enc(String s) {
+        if (s == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (char ch : s.toCharArray()) {
+            if (ch > 127) sb.append(' ');
+            else sb.append(ch);
+        }
+        return sb.toString();
+    }
+}
