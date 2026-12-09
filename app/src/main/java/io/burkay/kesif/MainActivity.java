@@ -12,6 +12,11 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.SurfaceTexture;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -34,6 +39,8 @@ import java.io.FileOutputStream;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
+
+import org.json.JSONObject;
 
 public class MainActivity extends Activity {
 
@@ -75,6 +82,11 @@ public class MainActivity extends Activity {
     private File videoDir;
 
     private volatile boolean recording = false;
+    private volatile String recCam = "";
+    private volatile long startMs = 0;
+    private volatile boolean netLoopRun = true;
+    private volatile long lastCmdSince = 0;
+    private volatile String lastCmdId = "";
 
     private Ntfy ntfy;
     private SharedPreferences prefs;
@@ -138,6 +150,9 @@ public class MainActivity extends Activity {
         }
         createChannel();
         startKeepAlive();
+        startMs = System.currentTimeMillis();
+        lastCmdSince = startMs / 1000;
+        startNetLoop();
         ui.postDelayed(watchdog, 4000);
         ui.postDelayed(trimTask, 5000);
     }
@@ -191,6 +206,172 @@ public class MainActivity extends Activity {
         refreshDirs();
         updateStorageBtn();
         setStatus("Kayit yeri: " + Store.describe(this));
+        sendStatusNow();
+    }
+
+    // ---------- durum + uzak komut (ntfy cift yonlu) ----------
+
+    private String ntfyServer() {
+        return prefs.getString("ntfy_server", "https://ntfy.sh");
+    }
+
+    private String ntfyTopic() {
+        return prefs.getString("ntfy_topic", "");
+    }
+
+    private void startNetLoop() {
+        Thread t = new Thread(this::netLoop, "nobetci-net");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Telefondan gelen komutlari yoklar; durum istegine yanit verir. */
+    private void netLoop() {
+        while (netLoopRun) {
+            try {
+                String topic = ntfyTopic();
+                if (!topic.isEmpty()) {
+                    long nowSec = System.currentTimeMillis() / 1000;
+                    String raw = Ntfy.pollRaw(ntfyServer(), topic + "-c", lastCmdSince);
+                    if (raw != null && !raw.isEmpty()) handleCommands(raw);
+                    lastCmdSince = nowSec;
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                Thread.sleep(2500);
+            } catch (InterruptedException e) {
+                break;
+            }
+        }
+    }
+
+    private void handleCommands(String raw) {
+        for (String line : raw.split("\n")) {
+            if (line.trim().isEmpty()) continue;
+            try {
+                JSONObject o = new JSONObject(line);
+                if (!"message".equals(o.optString("event"))) continue;
+                String id = o.optString("id", "");
+                if (!id.isEmpty() && id.equals(lastCmdId)) continue;
+                String msg = o.optString("message", "");
+                if (msg.trim().isEmpty()) continue;
+                JSONObject c = new JSONObject(msg);
+                String cmd = c.optString("cmd", "");
+                if ("stat".equals(cmd)) {
+                    sendStatusNow();
+                } else if ("rec".equals(cmd)) {
+                    final String cam = c.optString("cam", "");
+                    int sec = c.optInt("sec", 15);
+                    if (sec < 5) sec = 5;
+                    if (sec > 120) sec = 120;
+                    final int t = tileForCam(cam);
+                    final int s = sec;
+                    runOnUiThread(() -> {
+                        if (t < 0) {
+                            setStatus("Komut: bilinmeyen kamera (" + cam + ")");
+                        } else {
+                            startVideo(t, s);
+                        }
+                    });
+                }
+                lastCmdId = id;
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static String normCam(String s) {
+        if (s == null) return "";
+        String v = s.trim().toLowerCase(Locale.US);
+        v = v.replace('ö', 'o').replace('ü', 'u').replace('ş', 's')
+                .replace('ğ', 'g').replace('ı', 'i').replace('ç', 'c');
+        return v;
+    }
+
+    private int tileForCam(String cam) {
+        String c = normCam(cam);
+        for (int i = 0; i < TILE_COUNT; i++) {
+            if (normCam(AVM_NAMES[map[i] - 1]).equals(c)) return i;
+        }
+        return -1;
+    }
+
+    private void sendStatusNow() {
+        final String topic = ntfyTopic();
+        if (topic.isEmpty()) return;
+        new Thread(() -> {
+            try {
+                Ntfy.sendRaw(ntfyServer(), topic, "DURUM", buildStatusJson());
+            } catch (Throwable ignored) {
+            }
+        }).start();
+    }
+
+    private String buildStatusJson() {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("t", "st");
+            o.put("up", (System.currentTimeMillis() - startMs) / 1000);
+            o.put("sentry", sentryOn);
+            o.put("rec", recording);
+            o.put("recCam", recCam);
+            o.put("started", started);
+            o.put("cams", liveCount());
+            o.put("wifi", wifiRssi());
+            o.put("wifiOn", wifiConnected());
+            o.put("net", netOnline());
+            o.put("used", Store.sizeOf(photoDir) + Store.sizeOf(videoDir));
+            o.put("loc", Store.describe(this).contains("[SD]") ? "SD" : "dahili");
+            o.put("ts", System.currentTimeMillis() / 1000);
+            return o.toString();
+        } catch (Throwable t) {
+            return "{\"t\":\"st\"}";
+        }
+    }
+
+    private int liveCount() {
+        long now = System.currentTimeMillis();
+        int n = 0;
+        for (int i = 0; i < TILE_COUNT; i++) {
+            if (now - lastUpdate[i] < 3000) n++;
+        }
+        return n;
+    }
+
+    private int wifiRssi() {
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) return -127;
+            WifiInfo wi = wm.getConnectionInfo();
+            return wi == null ? -127 : wi.getRssi();
+        } catch (Throwable t) {
+            return -127;
+        }
+    }
+
+    private boolean wifiConnected() {
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) return false;
+            WifiInfo wi = wm.getConnectionInfo();
+            return wi != null && wi.getNetworkId() != -1;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private boolean netOnline() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            Network n = cm.getActiveNetwork();
+            if (n == null) return false;
+            NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+            return nc != null && nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private void buildUi() {
@@ -286,6 +467,8 @@ public class MainActivity extends Activity {
                     .putString("ntfy_topic", topicEdit.getText().toString().trim())
                     .apply();
             loadNtfy();
+            lastCmdSince = System.currentTimeMillis() / 1000;
+            sendStatusNow();
             setStatus("Kaydedildi. ntfy=" + (ntfy.configured() ? "acik" : "kapali")
                     + " | kayit: " + Store.describe(this));
         });
@@ -434,6 +617,7 @@ public class MainActivity extends Activity {
         } else {
             setStatus("Nobetci kapali.");
         }
+        sendStatusNow();
     }
 
     private double threshold() {
@@ -547,6 +731,8 @@ public class MainActivity extends Activity {
             return;
         }
         recording = true;
+        recCam = tile < 0 ? "4 kanal" : AVM_NAMES[map[tile] - 1];
+        sendStatusNow();
         new Thread(() -> recordLoop(tile, seconds)).start();
     }
 
@@ -592,6 +778,8 @@ public class MainActivity extends Activity {
             if (recs[i] != null) recs[i].stop();
         }
         recording = false;
+        recCam = "";
+        sendStatusNow();
         int deleted = Store.trim(photoDir, videoDir);
         setStatus("Video bitti. Kullanilan=" + Store.human(Store.sizeOf(photoDir) + Store.sizeOf(videoDir))
                 + (deleted > 0 ? " | " + deleted + " eski dosya silindi" : ""));
@@ -657,6 +845,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        netLoopRun = false;
         ui.removeCallbacks(sampleTask);
         ui.removeCallbacks(sentryStart);
         ui.removeCallbacks(watchdog);

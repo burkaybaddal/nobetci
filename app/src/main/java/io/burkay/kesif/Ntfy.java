@@ -113,4 +113,51 @@ public final class Ntfy {
         }
         return sb.toString();
     }
+
+    /** Basit ham mesaj gonderir (DURUM gibi). Anahtar/deger JSON olabilir. */
+    public static String sendRaw(String server, String topic, String title, String body) {
+        if (topic == null || topic.trim().isEmpty()) return "konu bos";
+        String srv = norm(server);
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(srv + "/" + topic).openConnection();
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(8000);
+            if (title != null && !title.isEmpty()) c.setRequestProperty("Title", title);
+            OutputStream os = c.getOutputStream();
+            os.write(body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8));
+            os.close();
+            return "ok(" + c.getResponseCode() + ")";
+        } catch (Throwable t) {
+            return "hata: " + t;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    /** Bir konudaki mesajlari ndjson olarak ceker. sinceSec = unix saniye. */
+    public static String pollRaw(String server, String topic, long sinceSec) {
+        if (topic == null || topic.trim().isEmpty()) return "";
+        String srv = norm(server);
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(srv + "/" + topic + "/json?poll=1&since=" + sinceSec).openConnection();
+            c.setRequestMethod("GET");
+            c.setConnectTimeout(6000);
+            c.setReadTimeout(6000);
+            InputStream is = c.getInputStream();
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] b = new byte[8192];
+            int n;
+            while ((n = is.read(b)) > 0) bos.write(b, 0, n);
+            is.close();
+            return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            return "";
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
 }

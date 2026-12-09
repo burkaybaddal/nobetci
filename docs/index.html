@@ -97,6 +97,23 @@
   .filterBar .chip{background:var(--card2);border:1px solid var(--line);border-radius:20px;
     padding:5px 10px;font-size:12px;color:var(--text);cursor:pointer}
   .filterBar .chip.act{background:var(--accent);color:#04160d;border-color:var(--accent)}
+
+  /* ---- durum seridi ---- */
+  .statusbar{display:flex;flex-wrap:wrap;gap:8px 14px;margin-top:8px;
+    font-size:12px;color:var(--muted)}
+  .statusbar .sb{display:flex;align-items:center;gap:5px}
+  .statusbar .sb b{color:var(--text);font-weight:600}
+  .sdot{width:8px;height:8px;border-radius:50%;background:#6b7c96;display:inline-block}
+  .sdot.on{background:var(--accent);box-shadow:0 0 7px var(--accent)}
+  .sdot.warn{background:var(--warn);box-shadow:0 0 7px var(--warn)}
+  .sdot.off{background:var(--danger)}
+
+  /* ---- manuel kayit ---- */
+  .recbar{display:flex;gap:8px;align-items:center;margin-top:10px}
+  .recbar select{background:var(--card2);color:var(--text);border:1px solid var(--line);
+    border-radius:10px;padding:9px 8px;font-size:13px;flex:1;min-width:0}
+  .recbar button{background:var(--danger);color:#fff}
+  .recbar button:disabled{opacity:.5}
 </style>
 </head>
 <body>
@@ -108,6 +125,13 @@
     <button id="refresh" class="ghost">↻</button>
   </div>
   <div class="hint" id="hint">Araçtaki uygulamada yazdığın <b>konu adını</b> buraya gir. Aynı adda olmalı. Sonra Sağ üst ↻ ile yenile. Bildirim için: telefonda ntfy uygulamasını kurup aynı konuya abone ol.</div>
+  <div class="statusbar">
+    <span class="sb"><i id="stDot" class="sdot"></i><span id="stTxt">Bağlanıyor…</span></span>
+    <span class="sb">WiFi <b id="stWifi">—</b></span>
+    <span class="sb">İnternet <b id="stNet">—</b></span>
+    <span class="sb">Süre <b id="stUp">—</b></span>
+    <span class="sb">Nöbetçi <b id="stSentry">—</b></span>
+  </div>
 </header>
 <main>
   <section class="radarCard">
@@ -126,6 +150,22 @@
       <span class="chip act" data-f="all">Tümü</span>
       <span id="selInfo" style="flex:1"></span>
     </div>
+    <div class="recbar">
+      <select id="recCam">
+        <option value="Ön">Ön</option>
+        <option value="Arka">Arka</option>
+        <option value="Sol">Sol</option>
+        <option value="Sağ">Sağ</option>
+      </select>
+      <select id="recSec">
+        <option value="10">10 sn</option>
+        <option value="15" selected>15 sn</option>
+        <option value="30">30 sn</option>
+        <option value="60">60 sn</option>
+      </select>
+      <button id="recBtn">Kayıt al</button>
+    </div>
+    <div class="hint" id="recHint">“Kayıt al” seçili kameranın kaydını araçta başlatır.</div>
   </section>
 
   <div id="feed">
@@ -162,6 +202,7 @@ document.querySelectorAll('.cam').forEach(el=>{
   el.onclick = () => {
     const c = el.dataset.cam;
     selectedCam = (selectedCam === c) ? null : c;
+    if(selectedCam){ const rc = $('#recCam'); if(rc) rc.value = selectedCam; }
     renderRadar();
     renderFeed();
   };
@@ -179,6 +220,7 @@ function openImg(url){
 
 function camOf(it){
   const s = ((it.message||'') + ' ' + (it.title||''));
+  if(s.indexOf('"t":"st"') !== -1) return null;
   const m = s.match(/cam=([^\s|]+)/);
   if(m) return m[1];
   for(const c of CAMS) if(s.includes(c + ' kamer')) return c;
@@ -186,6 +228,104 @@ function camOf(it){
   for(const c of CAMS) if(s.includes(c)) return c;
   return null;
 }
+
+/* ---- durum ---- */
+function latestStatus(){
+  for(const it of allItems){
+    if(!it.message || it.message.indexOf('"t":"st"') === -1) continue;
+    try{ const o = JSON.parse(it.message); if(o.t==='st'){ o._time = it.time; return o; } }catch(e){}
+  }
+  return null;
+}
+
+function wifiQuality(rssi){
+  if(rssi === -127 || rssi === 0) return {t:'yok', c:'off'};
+  if(rssi >= -55) return {t:'iyi', c:'on'};
+  if(rssi >= -70) return {t:'orta', c:'warn'};
+  return {t:'zayıf', c:'off'};
+}
+
+function fmtUp(sec){
+  if(sec == null) return '—';
+  sec = Math.max(0, Math.floor(sec));
+  const h = Math.floor(sec/3600), m = Math.floor((sec%3600)/60), s = sec%60;
+  if(h>0) return h+'s '+m+'d';
+  if(m>0) return m+'d '+s+'sn';
+  return s+'sn';
+}
+
+function renderStatus(){
+  const o = latestStatus();
+  const dot = $('#stDot'), txt = $('#stTxt');
+  if(!o){
+    dot.className = 'sdot';
+    txt.textContent = topic() ? 'Araçtan veri yok' : 'Konu girilmedi';
+    $('#stWifi').textContent='—'; $('#stNet').textContent='—';
+    $('#stUp').textContent='—'; $('#stSentry').textContent='—';
+    return;
+  }
+  const age = o._time ? (Date.now()/1000 - o._time) : 9999;
+  const live = age < 90;
+  dot.className = 'sdot ' + (live ? 'on' : 'off');
+  txt.textContent = live ? ('Aktif · ' + Math.round(age) + 'sn önce') : ('Bağlı değil · ' + Math.round(age/60) + 'dk önce');
+
+  const wq = wifiQuality(o.wifi);
+  $('#stWifi').textContent = o.wifiOn ? (o.wifi + ' dBm (' + wq.t + ')') : 'kapalı';
+  $('#stNet').textContent = o.net ? 'var' : 'yok';
+  $('#stUp').textContent = fmtUp(o.up);
+  $('#stSentry').textContent = o.sentry ? 'açık' : 'kapalı';
+
+  if(o.rec){
+    $('#recHint').textContent = 'Kayıt sürüyor: ' + camTr(o.recCam) + '…';
+    $('#recBtn').disabled = true;
+  } else {
+    $('#recHint').textContent = '“Kayıt al” seçili kameranın kaydını araçta başlatır.';
+    $('#recBtn').disabled = false;
+  }
+}
+
+function camTr(name){
+  const m = {'On':'Ön','Sag':'Sağ','Arka':'Arka','Sol':'Sol','Pano':'Pano'};
+  return m[name] || name || '—';
+}
+
+/* ---- telefonden komut ---- */
+async function sendCmd(obj){
+  const t = topic();
+  if(!t){ throw new Error('konu yok'); }
+  const res = await fetch(server() + '/' + t + '-c', { method:'POST', body: JSON.stringify(obj) });
+  if(!res.ok) throw new Error('HTTP ' + res.status);
+  return true;
+}
+
+$('#recBtn').onclick = async () => {
+  const cam = $('#recCam').value;
+  const sec = parseInt($('#recSec').value, 10) || 15;
+  const btn = $('#recBtn');
+  btn.disabled = true;
+  try{
+    await sendCmd({cmd:'rec', cam, sec});
+    $('#recHint').textContent = 'Komut gönderildi: ' + cam + ' · ' + sec + 'sn (araç kısa süre içinde başlar)';
+    setTimeout(() => poll(), 1500);
+  }catch(err){
+    $('#recHint').textContent = 'Komut gönderilemedi: ' + err.message;
+  }finally{
+    setTimeout(() => { btn.disabled = false; }, 2500);
+  }
+};
+
+/* panel açıkken dakikada 1 durum isteği (ntfy kota dostu) */
+let lastStat = 0;
+function statTick(){
+  const t = topic();
+  if(!t) return;
+  const now = Date.now();
+  if(now - lastStat > 55000){
+    lastStat = now;
+    sendCmd({cmd:'stat'}).catch(()=>{});
+  }
+}
+setInterval(() => { statTick(); }, 10000);
 
 async function poll(){
   const t = topic();
@@ -204,6 +344,7 @@ async function poll(){
     items.sort((a,b)=> (b.time||0)-(a.time||0));
     allItems = items;
     renderRadar();
+    renderStatus();
     renderFeed();
     schedule();
   }catch(err){
@@ -257,9 +398,10 @@ function renderRadar(){
 }
 
 function renderFeed(){
-  const items = selectedCam
+  const items = (selectedCam
     ? allItems.filter(it => camOf(it) === selectedCam)
-    : allItems;
+    : allItems
+  ).filter(it => ((it.message||'') + ' ' + (it.title||'')).indexOf('"t":"st"') === -1);
 
   if(!items.length){
     EMPTY.style.display='block';
