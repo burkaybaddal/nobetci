@@ -63,6 +63,18 @@ public class KeepAliveService extends Service {
     }
 
     @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        // Kullanici uygulamayi recents'ten kaldirsa bile servisi geri getir.
+        try {
+            Intent i = new Intent(this, KeepAliveService.class);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
+            else startService(i);
+        } catch (Throwable ignored) {
+        }
+        super.onTaskRemoved(rootIntent);
+    }
+
+    @Override
     public void onDestroy() {
         try {
             if (lock != null && lock.isHeld()) lock.release();

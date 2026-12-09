@@ -9,7 +9,7 @@
 <style>
   :root{
     --bg:#0b1220; --card:#151f33; --card2:#1c2942; --line:#27374f;
-    --text:#e8eef8; --muted:#93a4bf; --accent:#27c07c; --danger:#e5484d;
+    --text:#e8eef8; --muted:#93a4bf; --accent:#27c07c; --danger:#e5484d; --warn:#f5a524;
   }
   *{box-sizing:border-box}
   html,body{margin:0;background:var(--bg);color:var(--text);
@@ -40,6 +40,63 @@
     align-items:center;justify-content:center;z-index:50;padding:0}
   .lightbox img{max-width:100%;max-height:100%}
   a.dl{color:var(--accent)}
+
+  /* ---- RADAR ---- */
+  .radarCard{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px}
+  .radarCard .rhead{display:flex;justify-content:space-between;align-items:center;
+    font-size:13px;color:var(--muted);margin-bottom:8px}
+  .radarCard .rhead b{color:var(--text)}
+  .radar{position:relative;width:min(72vw,300px);aspect-ratio:1;margin:0 auto;
+    border-radius:50%;background:
+      radial-gradient(circle at 50% 50%, #10233a 0%, #0c1a2b 60%, #0a1524 100%);
+    border:1px solid #23374f;overflow:hidden;
+    box-shadow:inset 0 0 40px rgba(39,192,124,.08)}
+  .radar .ring{position:absolute;inset:0;border-radius:50%;
+    background:repeating-radial-gradient(circle at 50% 50%,
+      transparent 0 46px, rgba(120,170,220,.10) 46px 47px);
+    pointer-events:none}
+  .radar .cross{position:absolute;inset:0;pointer-events:none;
+    background:
+      linear-gradient(to right, transparent calc(50% - .5px), rgba(120,170,220,.12) 50%, transparent calc(50% + .5px)),
+      linear-gradient(to bottom, transparent calc(50% - .5px), rgba(120,170,220,.12) 50%, transparent calc(50% + .5px))}
+  .radar .sweep{position:absolute;inset:-2px;border-radius:50%;
+    background:conic-gradient(from 0deg, rgba(39,192,124,.30), rgba(39,192,124,0) 55%);
+    animation:spin 3.2s linear infinite;pointer-events:none;opacity:.7}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .car{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+    width:26%;height:40%;border-radius:12px;background:#0e1b2c;
+    border:1.5px solid #35507a;box-shadow:0 0 14px rgba(39,192,124,.15)}
+  .car:after{content:"";position:absolute;left:14%;right:14%;top:12%;height:10%;
+    border-radius:3px;background:#1b2c45}
+  .cam{position:absolute;transform:translate(-50%,-50%);background:none;border:0;
+    padding:0;display:flex;flex-direction:column;align-items:center;gap:2px;cursor:pointer;
+    color:var(--muted);z-index:3}
+  .cam .camdot{width:26px;height:26px;border-radius:50%;background:#16233a;
+    border:2px solid #2c405c;display:flex;align-items:center;justify-content:center;
+    transition:all .2s}
+  .cam .lbl{font-size:11px;font-weight:600;color:var(--text)}
+  .cam .meta{font-size:10px;color:var(--muted)}
+  .cam .cnt{position:absolute;top:-6px;right:-8px;min-width:16px;height:16px;
+    border-radius:8px;background:var(--danger);color:#fff;font-size:10px;
+    display:none;align-items:center;justify-content:center;padding:0 4px;font-weight:700}
+  .cam.has .cnt{display:flex}
+  .cam.warm .camdot{border-color:var(--warn);box-shadow:0 0 10px rgba(245,165,36,.6)}
+  .cam.live .camdot{border-color:var(--danger);background:#3a1114;box-shadow:0 0 0 0 rgba(229,72,77,.7);
+    animation:pulse 1.3s infinite}
+  @keyframes pulse{
+    0%{box-shadow:0 0 0 0 rgba(229,72,77,.65)}
+    70%{box-shadow:0 0 0 12px rgba(229,72,77,0)}
+    100%{box-shadow:0 0 0 0 rgba(229,72,77,0)}}
+  .cam.sel .lbl{color:var(--accent)}
+  .cam.sel .camdot{outline:2px solid var(--accent);outline-offset:2px}
+  .cam.front{left:50%;top:11%}
+  .cam.rear{left:50%;top:89%}
+  .cam.left{left:11%;top:50%}
+  .cam.right{left:89%;top:50%}
+  .filterBar{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--muted)}
+  .filterBar .chip{background:var(--card2);border:1px solid var(--line);border-radius:20px;
+    padding:5px 10px;font-size:12px;color:var(--text);cursor:pointer}
+  .filterBar .chip.act{background:var(--accent);color:#04160d;border-color:var(--accent)}
 </style>
 </head>
 <body>
@@ -52,15 +109,38 @@
   </div>
   <div class="hint" id="hint">Araçtaki uygulamada yazdığın <b>konu adını</b> buraya gir. Aynı adda olmalı. Sonra Sağ üst ↻ ile yenile. Bildirim için: telefonda ntfy uygulamasını kurup aynı konuya abone ol.</div>
 </header>
-<main id="feed">
-  <div class="empty" id="empty">Henüz konu girilmemiş.<br/>Yukarıya konu adını yazıp Kaydet.</div>
+<main>
+  <section class="radarCard">
+    <div class="rhead"><span>Araç radarı</span><span id="rstat">—</span></div>
+    <div class="radar" id="radar">
+      <div class="ring"></div>
+      <div class="cross"></div>
+      <div class="sweep"></div>
+      <div class="car"></div>
+      <button class="cam front" data-cam="Ön"><span class="cnt"></span><span class="camdot"></span><span class="lbl">Ön</span><span class="meta">—</span></button>
+      <button class="cam rear" data-cam="Arka"><span class="cnt"></span><span class="camdot"></span><span class="lbl">Arka</span><span class="meta">—</span></button>
+      <button class="cam left" data-cam="Sol"><span class="cnt"></span><span class="camdot"></span><span class="lbl">Sol</span><span class="meta">—</span></button>
+      <button class="cam right" data-cam="Sağ"><span class="cnt"></span><span class="camdot"></span><span class="lbl">Sağ</span><span class="meta">—</span></button>
+    </div>
+    <div class="filterBar" style="margin-top:10px">
+      <span class="chip act" data-f="all">Tümü</span>
+      <span id="selInfo" style="flex:1"></span>
+    </div>
+  </section>
+
+  <div id="feed">
+    <div class="empty" id="empty">Henüz konu girilmemiş.<br/>Yukarıya konu adını yazıp Kaydet.</div>
+  </div>
 </main>
 <div class="lightbox" id="lightbox"><img id="lightimg" /></div>
 
 <script>
 const $ = s => document.querySelector(s);
 const FEED = $('#feed'), EMPTY = $('#empty'), DOT = $('#dot');
+const CAMS = ['Ön','Sağ','Arka','Sol'];
 let timer = null;
+let allItems = [];
+let selectedCam = null;
 
 function server(){ return 'https://ntfy.sh'; }
 function topic(){ return localStorage.getItem('topic') || ''; }
@@ -70,16 +150,41 @@ $('#save').onclick = () => {
   const t = $('#topic').value.trim().replace(/[^A-Za-z0-9_-]/g,'');
   $('#topic').value = t;
   localStorage.setItem('topic', t);
+  allItems = []; selectedCam = null;
   FEED.innerHTML = '';
+  renderRadar();
   poll();
 };
 $('#refresh').onclick = () => poll();
-
 $('#lightbox').onclick = () => { $('#lightbox').style.display='none'; };
+
+document.querySelectorAll('.cam').forEach(el=>{
+  el.onclick = () => {
+    const c = el.dataset.cam;
+    selectedCam = (selectedCam === c) ? null : c;
+    renderRadar();
+    renderFeed();
+  };
+});
+document.querySelector('.chip[data-f="all"]').onclick = () => {
+  selectedCam = null;
+  renderRadar();
+  renderFeed();
+};
 
 function openImg(url){
   $('#lightimg').src = url;
   $('#lightbox').style.display = 'flex';
+}
+
+function camOf(it){
+  const s = ((it.message||'') + ' ' + (it.title||''));
+  const m = s.match(/cam=([^\s|]+)/);
+  if(m) return m[1];
+  for(const c of CAMS) if(s.includes(c + ' kamer')) return c;
+  for(const c of CAMS) if(s.indexOf(c) === 0) return c;
+  for(const c of CAMS) if(s.includes(c)) return c;
+  return null;
 }
 
 async function poll(){
@@ -97,12 +202,12 @@ async function poll(){
       if(o.event === 'message') items.push(o);
     }
     items.sort((a,b)=> (b.time||0)-(a.time||0));
-    render(items);
+    allItems = items;
+    renderRadar();
+    renderFeed();
     schedule();
   }catch(err){
     DOT.classList.remove('on');
-    EMPTY.style.display='block';
-    EMPTY.innerHTML = 'Bağlanamadı: ' + err + '<br/>İnternet ve konu adını kontrol et.';
     schedule();
   }
 }
@@ -112,28 +217,70 @@ function schedule(){
   timer = setTimeout(poll, 10000);
 }
 
-function fmt(ts){
+function p2(n){ return String(n).padStart(2,'0'); }
+function fmtTime(ts){
+  if(!ts) return '—';
+  const d = new Date(ts*1000);
+  return `${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
+}
+function fmtFull(ts){
   if(!ts) return '';
   const d = new Date(ts*1000);
-  const p = n => String(n).padStart(2,'0');
-  return `${p(d.getDate())}.${p(d.getMonth()+1)} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  return `${p2(d.getDate())}.${p2(d.getMonth()+1)} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
 }
 
-function render(items){
+function renderRadar(){
+  const latest = {}, counts = {}, recent = {};
+  const now = Date.now()/1000;
+  for(const it of allItems){
+    const c = camOf(it); if(!c) continue;
+    const t = it.time||0;
+    counts[c] = (counts[c]||0)+1;
+    if(now - t < 120) recent[c] = true;
+    if(!latest[c] || t > latest[c].time) latest[c] = {time:t};
+  }
+  document.querySelectorAll('.cam').forEach(el=>{
+    const c = el.dataset.cam;
+    const L = latest[c];
+    el.querySelector('.meta').textContent = L ? fmtTime(L.time) : '—';
+    el.querySelector('.cnt').textContent = L ? counts[c] : '';
+    el.classList.toggle('has', !!L);
+    el.classList.toggle('live', !!recent[c]);
+    el.classList.toggle('warm', !!L && !recent[c] && (now - L.time) < 3600);
+    el.classList.toggle('sel', selectedCam === c);
+  });
+  const total = allItems.length;
+  $('#rstat').textContent = total ? (total + ' olay') : 'olay yok';
+  const sel = document.querySelector('.chip[data-f="all"]');
+  if(sel) sel.classList.toggle('act', selectedCam === null);
+  $('#selInfo').textContent = selectedCam ? ('Filtre: ' + selectedCam) : '';
+}
+
+function renderFeed(){
+  const items = selectedCam
+    ? allItems.filter(it => camOf(it) === selectedCam)
+    : allItems;
+
   if(!items.length){
     EMPTY.style.display='block';
-    EMPTY.textContent = 'Bu konuda henüz olay yok. Araçta nöbetçiyi aç ve hareket dene.';
+    EMPTY.textContent = topic()
+      ? (selectedCam ? (selectedCam + ' için olay yok.') : 'Bu konuda henüz olay yok. Araçta nöbetçiyi aç ve hareket dene.')
+      : 'Henüz konu girilmemiş. Yukarıya konu adını yazıp Kaydet.';
+    // temizle (radar hariç)
+    [...FEED.querySelectorAll('.card')].forEach(c=>c.remove());
     return;
   }
   EMPTY.style.display='none';
-  FEED.innerHTML = '';
+  [...FEED.querySelectorAll('.card')].forEach(c=>c.remove());
+
   for(const it of items){
+    const cam = camOf(it) || 'Kamera';
     const card = document.createElement('div');
     card.className = 'card';
     const att = it.attachment;
     const imgUrl = att && att.url ? att.url : null;
     card.innerHTML = `
-      <div class="head"><span class="title">${esc(it.title||'Olay')}</span><span>${fmt(it.time)}</span></div>
+      <div class="head"><span class="title">${esc(cam)}</span><span>${fmtFull(it.time)}</span></div>
       ${imgUrl ? `<img src="${imgUrl}" loading="lazy" />` : ''}
       ${it.message ? `<div class="msg">${esc(it.message)}</div>` : ''}
     `;
