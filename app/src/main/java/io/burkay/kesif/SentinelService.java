@@ -89,15 +89,20 @@ public class SentinelService extends Service {
     }
 
     private void loop() {
+        log("loop basladi");
         try {
             Cam.ensureOpen();
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            log("ensureOpen hata: " + t);
         }
         String[] cams = {"Arka", "Sol", "Sag", "On"}; // avm kanal 1..4
         while (running) {
             try {
-                Mcu.ensureAwake(this);
-                if (!Cam.ensureOpen()) {
+                boolean awake = Mcu.ensureAwake(this);
+                boolean open = Cam.ensureOpen();
+                log("tur: awake=" + awake + " avmAcik=" + open + " mcu=" + Mcu.read(this)
+                        + " (" + Mcu.available(this) + ")");
+                if (!open) {
                     Thread.sleep(3000);
                     continue;
                 }
@@ -111,20 +116,25 @@ public class SentinelService extends Service {
                         File f = new File(dir, "park_" + cams[ch - 1] + "_" + stamp + ".mp4");
                         SurfaceRecorder r = new SurfaceRecorder(f, W, H, FPS, BITRATE);
                         SurfaceTexture st = r.start();
-                        if (st != null) {
-                            boolean ok = Cam.avm().addTexture(st, ch);
-                            if (ok) {
-                                recs[ch - 1] = r;
-                                bound = true;
-                            } else {
-                                r.stop();
-                            }
+                        if (st == null) {
+                            log("kanal " + ch + " encoder baslamadi");
+                            continue;
                         }
-                    } catch (Throwable ignored) {
+                        boolean ok = Cam.avm().addTexture(st, ch);
+                        log("kanal " + ch + " addTexture=" + ok);
+                        if (ok) {
+                            recs[ch - 1] = r;
+                            bound = true;
+                        } else {
+                            r.stop();
+                        }
+                    } catch (Throwable t) {
+                        log("kanal " + ch + " hata: " + t);
                     }
                 }
                 if (bound) {
-                    Cam.avm().startPreview();
+                    boolean p = Cam.avm().startPreview();
+                    log("startPreview=" + p);
                 }
                 while (running && (System.currentTimeMillis() - segStart) < SEG_MS) {
                     try {
@@ -138,13 +148,33 @@ public class SentinelService extends Service {
                     if (recs[i] != null) recs[i].stop();
                 }
                 Store.trim(dir);
-            } catch (Throwable ignored) {
+                log("segment bitti");
+            } catch (Throwable t) {
+                log("tur hata: " + t);
                 try {
                     Thread.sleep(2000);
                 } catch (InterruptedException e) {
                     break;
                 }
             }
+        }
+    }
+
+    private void log(String s) {
+        try {
+            File dir = Store.sub(this, "park");
+            File f = new File(dir, "log.txt");
+            if (f.length() > 256 * 1024) f.delete();
+            java.io.FileOutputStream fos = new java.io.FileOutputStream(f, true);
+            String line = new SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(new Date())
+                    + "  " + s + "\n";
+            fos.write(line.getBytes("UTF-8"));
+            fos.close();
+        } catch (Throwable ignored) {
+        }
+        try {
+            android.util.Log.d("Sentinel", s);
+        } catch (Throwable ignored) {
         }
     }
 

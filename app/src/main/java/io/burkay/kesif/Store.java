@@ -176,4 +176,29 @@ public final class Store {
         ensureDir(d);
         return d;
     }
+
+    /** Tum aday birimleri ve yazilabilirliklerini metin olarak dondurur (tani icin). */
+    public static String diagnose(Context c) {
+        StringBuilder sb = new StringBuilder();
+        int pref = storagePref(c);
+        sb.append("secim=").append(pref == -1 ? "auto" : (pref == 0 ? "dahili" : "SD")).append('\n');
+        sb.append("secili=").append(chooseBase(c).getAbsolutePath()).append('\n');
+        File[] dirs = c.getExternalFilesDirs(null);
+        if (dirs == null || dirs.length == 0) {
+            sb.append("getExternalFilesDirs=YOK\n");
+        } else {
+            for (int i = 0; i < dirs.length; i++) {
+                File d = dirs[i];
+                sb.append("[").append(i).append("] ")
+                        .append(d == null ? "null" : d.getAbsolutePath())
+                        .append(d == null ? "" : (" yaz=" + isUsable(d)))
+                        .append('\n');
+            }
+        }
+        File scan = scanRemovable(c);
+        sb.append("scanRemovable=").append(scan == null ? "yok" : scan.getAbsolutePath()).append('\n');
+        File files = c.getFilesDir();
+        sb.append("filesDir=").append(files.getAbsolutePath()).append(" yaz=").append(isUsable(files));
+        return sb.toString();
+    }
 }

@@ -155,7 +155,6 @@ public class MainActivity extends Activity {
         }
         createChannel();
         startKeepAlive();
-        requestIgnoreBattery();
         startMs = System.currentTimeMillis();
         lastCmdSince = startMs / 1000;
         startNetLoop();
@@ -190,14 +189,15 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Pil optimizasyonu istegi: BYD IVI'de ayar ekrani yok; varsa ac, yoksa sessizce gec. */
     private void requestIgnoreBattery() {
         try {
             PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-            if (pm != null && !pm.isIgnoringBatteryOptimizations(getPackageName())) {
-                Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
-                i.setData(Uri.parse("package:" + getPackageName()));
-                startActivity(i);
-            }
+            if (pm == null || pm.isIgnoringBatteryOptimizations(getPackageName())) return;
+            Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            i.setData(Uri.parse("package:" + getPackageName()));
+            if (i.resolveActivity(getPackageManager()) == null) return; // IVI desteklemiyor -> hic acma
+            startActivity(i);
         } catch (Throwable ignored) {
         }
     }
@@ -236,11 +236,42 @@ public class MainActivity extends Activity {
                 detail = "yazildi " + len + " bayt";
             } catch (Throwable t) {
                 ok = false;
-                detail = String.valueOf(t.getMessage());
+                detail = t.getClass().getSimpleName() + ": " + t.getMessage();
             }
-            final String msg = (ok ? "OK " : "HATA ") + base.getAbsolutePath() + " (" + detail + ")";
-            runOnUiThread(() -> setStatus("Disk testi: " + msg));
+            final String head = (ok ? "OK " : "HATA ") + detail + "\n" + base.getAbsolutePath();
+            final String diag = Store.diagnose(this);
+            final String parkLog = tailParkLog();
+            runOnUiThread(() -> {
+                setStatus("Disk testi: " + (ok ? "OK" : "HATA"));
+                try {
+                    Toast.makeText(this, (ok ? "Yazilabilir: " : "Yazilamiyor: ") + base.getAbsolutePath(),
+                            Toast.LENGTH_LONG).show();
+                    new android.app.AlertDialog.Builder(this)
+                            .setTitle("Disk testi")
+                            .setMessage(head + "\n\n--- tani ---\n" + diag + "\n\n--- park log ---\n" + parkLog)
+                            .setPositiveButton("Tamam", null)
+                            .show();
+                } catch (Throwable ignored) {
+                }
+            });
         }).start();
+    }
+
+    private String tailParkLog() {
+        try {
+            File f = new File(Store.sub(this, "park"), "log.txt");
+            if (!f.exists()) return "(park log yok - Park Nobeti henuz calismadi)";
+            java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r");
+            long len = raf.length();
+            long from = Math.max(0, len - 4000);
+            raf.seek(from);
+            byte[] b = new byte[(int) (len - from)];
+            raf.readFully(b);
+            raf.close();
+            return new String(b, "UTF-8");
+        } catch (Throwable t) {
+            return "log okunamadi: " + t;
+        }
     }
 
     /** Kayit klasorlerini (foto/video) guncel depolama birimine gore yeniler. */
