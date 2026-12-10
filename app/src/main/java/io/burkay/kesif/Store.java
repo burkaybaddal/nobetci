@@ -82,25 +82,65 @@ public final class Store {
         }
     }
 
-    /** /storage veya /mnt/media_rw altindaki cikarilabilir birimlerde uygulama klasoru arar. */
+    /** /storage ve /mnt altindaki cikarilabilir birimlerde yazilabilir klasor arar. */
     public static File scanRemovable(Context c) {
         String pkg = c.getPackageName();
-        String[] roots = {"/storage", "/mnt/media_rw"};
-        for (String r : roots) {
+        List<File> vols = new ArrayList<>();
+        for (String r : new String[]{"/storage", "/mnt", "/mnt/media_rw"}) {
             File root = new File(r);
-            File[] vols = root.listFiles();
-            if (vols == null) continue;
-            for (File vol : vols) {
-                if (vol == null || !vol.isDirectory()) continue;
-                String name = vol.getName();
-                if (name.equals("emulated") || name.equals("self") || name.equals("sdcard0")) continue;
-                if (!looksRemovable(name)) continue;
-                File files = new File(new File(new File(vol, "Android"), "data"), pkg);
-                files = new File(files, "files");
-                if (isUsable(files)) return files;
+            File[] kids = root.listFiles();
+            if (kids == null) continue;
+            for (File k : kids) {
+                if (k != null && k.isDirectory()) vols.add(k);
             }
         }
+        for (String s : new String[]{"/storage/sdcard1", "/storage/sdcard2", "/mnt/sdcard",
+                "/mnt/extsd", "/mnt/external_sd", "/mnt/extSdCard", "/mnt/usb",
+                "/storage/usb0", "/storage/usb1", "/storage/usbotg"}) {
+            File f = new File(s);
+            if (f.isDirectory()) vols.add(f);
+        }
+
+        for (File vol : vols) {
+            if (vol == null) continue;
+            String name = vol.getName();
+            if (name.equals("emulated") || name.equals("self") || name.equals("sdcard0")
+                    || name.equals("enc_emulated") || name.equals("runtime")) continue;
+            String ap = vol.getAbsolutePath();
+            if (!looksRemovable(name) && !ap.startsWith("/mnt/")) continue;
+
+            File files = new File(new File(new File(vol, "Android"), "data"), pkg);
+            files = new File(files, "files");
+            if (isUsable(files)) return files;
+
+            File direct = new File(vol, "NobetciKesif");
+            if (isUsable(direct)) return direct;
+        }
         return null;
+    }
+
+    /** Tani icin tum birimleri (yazilabilirlikleriyle) listeler. */
+    public static String volumesInfo() {
+        StringBuilder sb = new StringBuilder();
+        for (String r : new String[]{"/storage", "/mnt", "/mnt/media_rw"}) {
+            sb.append(r).append(":\n");
+            File root = new File(r);
+            File[] kids = root.listFiles();
+            if (kids == null) {
+                sb.append("  (okunamadi)\n");
+                continue;
+            }
+            for (File k : kids) {
+                if (k == null) continue;
+                sb.append("  ").append(k.getName()).append(" w=").append(isUsable(k));
+                try {
+                    sb.append(" bos=").append(human(k.getUsableSpace()));
+                } catch (Throwable ignored) {
+                }
+                sb.append('\n');
+            }
+        }
+        return sb.toString();
     }
 
     private static boolean looksRemovable(String name) {
@@ -198,7 +238,8 @@ public final class Store {
         File scan = scanRemovable(c);
         sb.append("scanRemovable=").append(scan == null ? "yok" : scan.getAbsolutePath()).append('\n');
         File files = c.getFilesDir();
-        sb.append("filesDir=").append(files.getAbsolutePath()).append(" yaz=").append(isUsable(files));
+        sb.append("filesDir=").append(files.getAbsolutePath()).append(" yaz=").append(isUsable(files)).append('\n');
+        sb.append("--- birimler ---\n").append(volumesInfo());
         return sb.toString();
     }
 }

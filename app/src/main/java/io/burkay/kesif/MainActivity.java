@@ -150,6 +150,14 @@ public class MainActivity extends Activity {
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 9);
         }
+        // SD karta yazmak icin (targetSdk 28 -> legacy storage) runtime izin sart
+        if (Build.VERSION.SDK_INT >= 23
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                    Manifest.permission.READ_EXTERNAL_STORAGE}, 10);
+        }
         createChannel();
         startKeepAlive();
         startMs = System.currentTimeMillis();
@@ -226,6 +234,7 @@ public class MainActivity extends Activity {
             final String basePath = base.getAbsolutePath();
             final String diag = Store.diagnose(this);
             final String parkLog = tailParkLog();
+            final String parkFiles = listPark();
             runOnUiThread(() -> {
                 setStatus("Disk testi: " + (fOk ? "OK" : "HATA"));
                 try {
@@ -233,13 +242,38 @@ public class MainActivity extends Activity {
                             Toast.LENGTH_LONG).show();
                     new android.app.AlertDialog.Builder(this)
                             .setTitle("Disk testi")
-                            .setMessage(head + "\n\n--- tani ---\n" + diag + "\n\n--- park log ---\n" + parkLog)
+                            .setMessage(head + "\n\n--- tani ---\n" + diag
+                                    + "\n\n--- park dosyalari ---\n" + parkFiles
+                                    + "\n--- park log ---\n" + parkLog)
                             .setPositiveButton("Tamam", null)
                             .show();
                 } catch (Throwable ignored) {
                 }
             });
         }).start();
+    }
+
+    private String listPark() {
+        try {
+            File dir = Store.sub(this, "park");
+            File[] fs = dir.listFiles();
+            if (fs == null || fs.length == 0) return "(park klasoru bos - kayit yok)";
+            java.util.Arrays.sort(fs, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+            StringBuilder sb = new StringBuilder();
+            int n = 0;
+            long total = 0;
+            for (File f : fs) {
+                total += f.length();
+                if (n < 12) {
+                    sb.append(f.getName()).append("  ").append(Store.human(f.length())).append('\n');
+                }
+                n++;
+            }
+            sb.insert(0, "toplam " + n + " dosya, " + Store.human(total) + "\n");
+            return sb.toString();
+        } catch (Throwable t) {
+            return "liste hata: " + t;
+        }
     }
 
     private String tailParkLog() {

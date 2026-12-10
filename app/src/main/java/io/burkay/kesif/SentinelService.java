@@ -147,6 +147,13 @@ public class SentinelService extends Service {
                 for (int i = 0; i < recs.length; i++) {
                     if (recs[i] != null) recs[i].stop();
                 }
+                StringBuilder sizes = new StringBuilder("boyutlar:");
+                for (int ch = 1; ch <= cams.length; ch++) {
+                    File f = new File(dir, "park_" + cams[ch - 1] + "_" + stamp + ".mp4");
+                    sizes.append(' ').append(cams[ch - 1]).append('=')
+                            .append(f.exists() ? (f.length() / 1024) + "KB" : "yok");
+                }
+                log(sizes.toString());
                 Store.trim(dir);
                 log("segment bitti");
             } catch (Throwable t) {
