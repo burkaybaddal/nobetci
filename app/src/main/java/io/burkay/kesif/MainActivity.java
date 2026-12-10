@@ -17,13 +17,10 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.PowerManager;
-import android.provider.Settings;
 import android.text.InputType;
 import android.view.TextureView;
 import android.view.View;
@@ -189,19 +186,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Pil optimizasyonu istegi: BYD IVI'de ayar ekrani yok; varsa ac, yoksa sessizce gec. */
-    private void requestIgnoreBattery() {
-        try {
-            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-            if (pm == null || pm.isIgnoringBatteryOptimizations(getPackageName())) return;
-            Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
-            i.setData(Uri.parse("package:" + getPackageName()));
-            if (i.resolveActivity(getPackageManager()) == null) return; // IVI desteklemiyor -> hic acma
-            startActivity(i);
-        } catch (Throwable ignored) {
-        }
-    }
-
     private void togglePark() {
         boolean auto = prefs.getBoolean(SentinelService.PREF_AUTO, false);
         if (auto) {
@@ -210,7 +194,6 @@ public class MainActivity extends Activity {
             parkBtn.setText("Park Nobeti: KAPALI");
             setStatus("Park nobeti durduruldu.");
         } else {
-            requestIgnoreBattery();
             stopAll(); // onizlemeyi birak, kamerayi park nobetine devret
             SentinelService.start(this);
             prefs.edit().putBoolean(SentinelService.PREF_AUTO, true).apply();
