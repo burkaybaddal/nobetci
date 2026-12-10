@@ -19,6 +19,17 @@
     <uses-permission android:name="android.permission.BYDAUTO_VEHICLE_DATA_GET" />
     <uses-permission android:name="android.permission.BYDAUTO_SPECIAL_GET" />
     <uses-permission android:name="android.permission.BYDAUTO_ADAS_GET" />
+    <uses-permission android:name="android.permission.BYDAUTO_POWER_GET" />
+    <uses-permission android:name="android.permission.BYDAUTO_POWER_COMMON" />
+    <uses-permission android:name="android.permission.BYDAUTO_POWER_SET" />
+    <uses-permission android:name="android.permission.BYDAUTO_SPECIAL_SET" />
+    <uses-permission android:name="android.permission.BYDAUTO_SETTING_GET" />
+    <uses-permission android:name="android.permission.BYDAUTO_SETTING_COMMON" />
+    <uses-permission android:name="android.permission.BYDAUTO_SETTING_SET" />
+    <uses-permission android:name="android.permission.BYDAUTO_BODYWORK_GET" />
+    <uses-permission android:name="android.permission.BYDAUTO_BODYWORK_COMMON" />
+    <uses-permission android:name="android.permission.BYDAUTO_DOOR_LOCK_GET" />
+    <uses-permission android:name="android.permission.BYDAUTO_DOOR_LOCK_COMMON" />
     <uses-permission android:name="android.car.permission.CAR_VENDOR_EXTENSION" />
 
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />

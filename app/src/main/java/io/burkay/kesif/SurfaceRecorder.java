@@ -1,5 +1,6 @@
 package io.burkay.kesif;
 
+import android.graphics.SurfaceTexture;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
@@ -10,8 +11,9 @@ import java.io.File;
 import java.nio.ByteBuffer;
 
 /**
- * Ekransiz (offscreen) kayit: kamerayi dogrudan encoder giris yuzeyine baglar.
- * TextureView/ekran gerekmez; arac kapaliyken de calisir.
+ * Ekransiz kayit: MediaCodec giris yuzeyi + GlBridge.
+ * start() bir SurfaceTexture dondurur; bunu AVMCamera.addTexture(surfaceTexture, kanal)
+ * ile baglayip startPreview cagirinca kayit baslar. Ekran gerekmez.
  */
 public final class SurfaceRecorder {
 
@@ -25,6 +27,8 @@ public final class SurfaceRecorder {
 
     private MediaCodec codec;
     private MediaMuxer muxer;
+    private GlBridge bridge;
+    private Surface inputSurface;
     private int track = -1;
     private boolean muxerStarted = false;
     private volatile boolean running = false;
@@ -40,8 +44,8 @@ public final class SurfaceRecorder {
         this.bitrate = bitrate;
     }
 
-    /** Encoder giris yuzeyini dondurur; kanala baglanmaya hazir. */
-    public Surface start() {
+    /** SurfaceTexture dondurur (AVM'ye vermek icin); basarisizsa null. */
+    public SurfaceTexture start() {
         try {
             MediaFormat f = MediaFormat.createVideoFormat(MIME, width, height);
             f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
@@ -51,7 +55,7 @@ public final class SurfaceRecorder {
 
             codec = MediaCodec.createEncoderByType(MIME);
             codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-            Surface input = codec.createInputSurface();
+            inputSurface = codec.createInputSurface();
 
             File parent = file.getParentFile();
             if (parent != null && !parent.exists()) parent.mkdirs();
@@ -63,7 +67,11 @@ public final class SurfaceRecorder {
             drain = new Thread(this::drainLoop, "sr-drain");
             drain.setDaemon(true);
             drain.start();
-            return input;
+
+            bridge = new GlBridge(inputSurface, width, height);
+            SurfaceTexture st = bridge.start();
+            bridge.enable();
+            return st;
         } catch (Throwable t) {
             release();
             return null;
@@ -98,9 +106,6 @@ public final class SurfaceRecorder {
                     }
                     codec.releaseOutputBuffer(out, false);
                     if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
-                    if (stopFlag && info.size == 0) {
-                        // akis bos kaldiysa bitir
-                    }
                 }
             }
         } catch (Throwable ignored) {
@@ -109,6 +114,10 @@ public final class SurfaceRecorder {
 
     public synchronized void stop() {
         stopFlag = true;
+        try {
+            if (bridge != null) bridge.stop();
+        } catch (Throwable ignored) {
+        }
         try {
             if (codec != null) codec.signalEndOfInputStream();
         } catch (Throwable ignored) {
@@ -123,6 +132,11 @@ public final class SurfaceRecorder {
 
     private void release() {
         running = false;
+        try {
+            if (inputSurface != null) inputSurface.release();
+        } catch (Throwable ignored) {
+        }
+        inputSurface = null;
         try {
             if (codec != null) codec.stop();
         } catch (Throwable ignored) {

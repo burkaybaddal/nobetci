@@ -11,7 +11,7 @@ import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
-import android.view.Surface;
+import android.graphics.SurfaceTexture;
 
 import java.io.File;
 import java.text.SimpleDateFormat;
@@ -96,6 +96,7 @@ public class SentinelService extends Service {
         String[] cams = {"Arka", "Sol", "Sag", "On"}; // avm kanal 1..4
         while (running) {
             try {
+                Mcu.ensureAwake(this);
                 if (!Cam.ensureOpen()) {
                     Thread.sleep(3000);
                     continue;
@@ -104,15 +105,17 @@ public class SentinelService extends Service {
                 long segStart = System.currentTimeMillis();
                 String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date(segStart));
                 SurfaceRecorder[] recs = new SurfaceRecorder[cams.length];
+                boolean bound = false;
                 for (int ch = 1; ch <= cams.length; ch++) {
                     try {
                         File f = new File(dir, "park_" + cams[ch - 1] + "_" + stamp + ".mp4");
                         SurfaceRecorder r = new SurfaceRecorder(f, W, H, FPS, BITRATE);
-                        Surface s = r.start();
-                        if (s != null) {
-                            boolean ok = Cam.avm().bindSurface(s, ch);
+                        SurfaceTexture st = r.start();
+                        if (st != null) {
+                            boolean ok = Cam.avm().addTexture(st, ch);
                             if (ok) {
                                 recs[ch - 1] = r;
+                                bound = true;
                             } else {
                                 r.stop();
                             }
@@ -120,8 +123,12 @@ public class SentinelService extends Service {
                     } catch (Throwable ignored) {
                     }
                 }
+                if (bound) {
+                    Cam.avm().startPreview();
+                }
                 while (running && (System.currentTimeMillis() - segStart) < SEG_MS) {
                     try {
+                        Mcu.ensureAwake(this);
                         Thread.sleep(400);
                     } catch (InterruptedException e) {
                         break;
