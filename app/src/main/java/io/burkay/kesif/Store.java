@@ -169,4 +169,11 @@ public final class Store {
     private static void ensureDir(File d) {
         if (d != null && !d.exists()) d.mkdirs();
     }
+
+    /** chooseBase altinda adli alt klasoru dondurur. */
+    public static File sub(Context c, String name) {
+        File d = new File(chooseBase(c), name);
+        ensureDir(d);
+        return d;
+    }
 }

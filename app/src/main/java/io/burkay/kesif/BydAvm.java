@@ -129,9 +129,10 @@ public final class BydAvm {
         return out;
     }
 
-    /** Ilk acilabilen kamerayi acar. */
+    /** Ilk acilabilen kamerayi acar (zaten aciksa tekrar acmaz). */
     public boolean openFirst() {
         if (avmClass == null) return false;
+        if (camera != null) return true;
         int[] ids = resolveIds();
         for (int candidate : ids) {
             try {
@@ -163,6 +164,29 @@ public final class BydAvm {
     public boolean addSurfacePreview(Surface s, int channel) {
         return invokeBool("setPreviewSurface", new Class<?>[]{Surface.class, int.class},
                 new Object[]{s, channel});
+    }
+
+    /** Encoder giris yuzeyini kanala baglar (ekransiz kayit icin). Birden cok imza dener. */
+    public boolean bindSurface(Surface s, int channel) {
+        if (camera == null) return false;
+        String[] names = {"setPreviewSurface", "setSurface", "addSurface", "addPreviewSurface",
+                "setPreview", "bindSurface"};
+        for (String name : names) {
+            if (tryInvoke(name, new Class<?>[]{Surface.class, int.class}, new Object[]{s, channel})) return true;
+        }
+        for (String name : names) {
+            if (tryInvoke(name, new Class<?>[]{int.class, Surface.class}, new Object[]{channel, s})) return true;
+        }
+        return false;
+    }
+
+    private boolean tryInvoke(String name, Class<?>[] types, Object[] args) {
+        try {
+            Object r = avmClass.getMethod(name, types).invoke(camera, args);
+            return !(r instanceof Boolean) || (Boolean) r;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     public boolean startPreview() {

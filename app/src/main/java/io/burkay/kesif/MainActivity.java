@@ -17,10 +17,13 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.TextureView;
 import android.view.View;
@@ -56,7 +59,7 @@ public class MainActivity extends Activity {
     /** Nobetci acildiktan sonra kayda baslamadan once beklenen sure. */
     private static final int SENTRY_DELAY_MS = 10000;
 
-    private final BydAvm avm = new BydAvm();
+    private final BydAvm avm = Cam.avm();
     private final TextureView[] views = new TextureView[TILE_COUNT];
     private final TextView[] labels = new TextView[TILE_COUNT];
     private final Bitmap[] prevTiny = new Bitmap[TILE_COUNT];
@@ -67,6 +70,8 @@ public class MainActivity extends Activity {
     private TextView statusBar;
     private Button sentryBtn;
     private Button storageBtn;
+    private Button parkBtn;
+    private Button diskBtn;
     private SeekBar sensBar;
     private EditText topicEdit;
     private EditText serverEdit;
@@ -150,6 +155,7 @@ public class MainActivity extends Activity {
         }
         createChannel();
         startKeepAlive();
+        requestIgnoreBattery();
         startMs = System.currentTimeMillis();
         lastCmdSince = startMs / 1000;
         startNetLoop();
@@ -182,6 +188,59 @@ public class MainActivity extends Activity {
             else startService(i);
         } catch (Throwable ignored) {
         }
+    }
+
+    private void requestIgnoreBattery() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            if (pm != null && !pm.isIgnoringBatteryOptimizations(getPackageName())) {
+                Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                i.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void togglePark() {
+        boolean auto = prefs.getBoolean(SentinelService.PREF_AUTO, false);
+        if (auto) {
+            SentinelService.stop(this);
+            prefs.edit().putBoolean(SentinelService.PREF_AUTO, false).apply();
+            parkBtn.setText("Park Nobeti: KAPALI");
+            setStatus("Park nobeti durduruldu.");
+        } else {
+            requestIgnoreBattery();
+            stopAll(); // onizlemeyi birak, kamerayi park nobetine devret
+            SentinelService.start(this);
+            prefs.edit().putBoolean(SentinelService.PREF_AUTO, true).apply();
+            parkBtn.setText("Park Nobeti: ACIK");
+            setStatus("Park nobeti acik (ekransiz kayit). Araci birakabilirsin.");
+        }
+        sendStatusNow();
+    }
+
+    private void diskTest() {
+        new Thread(() -> {
+            File base = Store.chooseBase(this);
+            File test = new File(base, "test_" + System.currentTimeMillis() + ".txt");
+            boolean ok;
+            String detail;
+            try {
+                FileOutputStream fos = new FileOutputStream(test);
+                fos.write("ok".getBytes("UTF-8"));
+                fos.close();
+                long len = test.length();
+                test.delete();
+                ok = len > 0;
+                detail = "yazildi " + len + " bayt";
+            } catch (Throwable t) {
+                ok = false;
+                detail = String.valueOf(t.getMessage());
+            }
+            final String msg = (ok ? "OK " : "HATA ") + base.getAbsolutePath() + " (" + detail + ")";
+            runOnUiThread(() -> setStatus("Disk testi: " + msg));
+        }).start();
     }
 
     /** Kayit klasorlerini (foto/video) guncel depolama birimine gore yeniler. */
@@ -389,11 +448,20 @@ public class MainActivity extends Activity {
         videoBtn.setText("Video 10sn");
         storageBtn = new Button(this);
         storageBtn.setTextSize(10f);
+        parkBtn = new Button(this);
+        parkBtn.setTextSize(10f);
+        parkBtn.setText(prefs.getBoolean(SentinelService.PREF_AUTO, false)
+                ? "Park Nobeti: ACIK" : "Park Nobeti: KAPALI");
+        diskBtn = new Button(this);
+        diskBtn.setText("Disk testi");
+        diskBtn.setTextSize(10f);
         bar.addView(start);
         bar.addView(stop);
         bar.addView(sentryBtn);
         bar.addView(videoBtn);
         bar.addView(storageBtn);
+        bar.addView(parkBtn);
+        bar.addView(diskBtn);
 
         statusBar = new TextView(this);
         statusBar.setTextSize(11f);
@@ -460,6 +528,8 @@ public class MainActivity extends Activity {
         sentryBtn.setOnClickListener(v -> setSentry(!sentryOn));
         videoBtn.setOnClickListener(v -> startVideo(-1, 10));
         storageBtn.setOnClickListener(v -> cycleStorage());
+        parkBtn.setOnClickListener(v -> togglePark());
+        diskBtn.setOnClickListener(v -> diskTest());
         updateStorageBtn();
         saveBtn.setOnClickListener(v -> {
             prefs.edit()
@@ -546,12 +616,12 @@ public class MainActivity extends Activity {
     }
 
     private void startAll() {
-        String init = BydAvm.init();
+        boolean ok = Cam.ensureOpen();
         if (!BydAvm.ready()) {
-            setStatus("Kamera koprusu yuklenemedi: " + init);
+            setStatus("Kamera koprusu yuklenemedi: " + BydAvm.status());
             return;
         }
-        if (!avm.openFirst()) {
+        if (!ok) {
             setStatus("Kamera acilamadi.");
             return;
         }
@@ -850,8 +920,9 @@ public class MainActivity extends Activity {
         ui.removeCallbacks(sentryStart);
         ui.removeCallbacks(watchdog);
         ui.removeCallbacks(trimTask);
-        // Kullanici acikca "Durdur" demediyse kamerayi kapatma; servis sureci ayakta tutar.
-        if (explicitStop) {
+        // Kullanici acikca "Durdur" demediyse ya da park nobeti aciksa kamerayi kapatma.
+        boolean parkActive = prefs.getBoolean(SentinelService.PREF_AUTO, false);
+        if (explicitStop && !parkActive) {
             recording = false;
             avm.close();
         }

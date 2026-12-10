@@ -5,16 +5,30 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
+import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
 
-/** Uygulamanin arka planda yasamasini saglar (foreground + wakelock). */
+/** Uygulamanin arka planda yasamasini saglar (foreground + wakelock + restart job). */
 public class KeepAliveService extends Service {
 
     public static final String CHAN = "keep";
+    private static final int JOB_ID = 4721;
     private PowerManager.WakeLock lock;
+
+    public static void start(Context c) {
+        try {
+            Intent i = new Intent(c, KeepAliveService.class);
+            if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i);
+            else c.startService(i);
+        } catch (Throwable ignored) {
+        }
+    }
 
     @Override
     public void onCreate() {
@@ -24,6 +38,20 @@ public class KeepAliveService extends Service {
             lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "burkay:nobetci");
             lock.setReferenceCounted(false);
             lock.acquire();
+        } catch (Throwable ignored) {
+        }
+        scheduleRestartJob();
+    }
+
+    private void scheduleRestartJob() {
+        try {
+            JobScheduler js = (JobScheduler) getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            if (js == null) return;
+            JobInfo job = new JobInfo.Builder(JOB_ID, new ComponentName(this, RestarterJobService.class))
+                    .setPersisted(true)
+                    .setPeriodic(15 * 60 * 1000L)
+                    .build();
+            js.schedule(job);
         } catch (Throwable ignored) {
         }
     }
