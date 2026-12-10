@@ -20,8 +20,17 @@ public final class Store {
 
     private static final String PREF = "ayar";
     private static final String KEY_PREF = "storage_pref"; // -1 auto, 0 dahili, 1 SD
+    private static final String KEY_PATH = "storage_path"; // mutlak ozel yol
 
     private Store() {
+    }
+
+    public static String customPath(Context c) {
+        return c.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY_PATH, "");
+    }
+
+    public static void setCustomPath(Context c, String path) {
+        c.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(KEY_PATH, path == null ? "" : path).apply();
     }
 
     public static int storagePref(Context c) {
@@ -34,6 +43,16 @@ public final class Store {
 
     /** Secili kayit kokunu ( .../kayit ) dondurur. */
     public static File chooseBase(Context c) {
+        // Kullanici belirli bir yol sectiyse ve yazilabiliyorsa onu kullan.
+        String custom = customPath(c);
+        if (custom != null && !custom.isEmpty()) {
+            File cf = new File(custom);
+            if (isUsable(cf)) {
+                File root0 = new File(cf, "kayit");
+                ensureDir(root0);
+                return root0;
+            }
+        }
         File primary = null;
         File secondary = null;
         File[] dirs = c.getExternalFilesDirs(null);
@@ -147,6 +166,50 @@ public final class Store {
         if (name.matches("^[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}$")) return true; // vfat/exfat UUID
         String l = name.toLowerCase(Locale.US);
         return l.contains("sd") || l.contains("ext") || l.contains("usb") || l.contains("mmc");
+    }
+
+    /** Aday yazilabilir kokler (etiket + klasor). Secim dialogu icin. */
+    public static java.util.List<String[]> candidates(Context c) {
+        java.util.List<String[]> out = new java.util.ArrayList<>();
+        File[] dirs = c.getExternalFilesDirs(null);
+        if (dirs != null) {
+            for (int i = 0; i < dirs.length; i++) {
+                File d = dirs[i];
+                if (d == null || !isUsable(d)) continue;
+                String tag = (i == 0 ? "Dahili" : "Cikarilabilir " + i);
+                String free = "";
+                try {
+                    free = " (" + human(d.getUsableSpace()) + " bos)";
+                } catch (Throwable ignored) {
+                }
+                out.add(new String[]{tag + free, d.getAbsolutePath()});
+            }
+        }
+        String pkg = c.getPackageName();
+        for (String r : new String[]{"/storage", "/mnt", "/mnt/media_rw"}) {
+            File root = new File(r);
+            File[] kids = root.listFiles();
+            if (kids == null) continue;
+            for (File k : kids) {
+                if (k == null) continue;
+                String name = k.getName();
+                if (name.equals("emulated") || name.equals("self") || name.equals("sdcard0")
+                        || name.equals("runtime")) continue;
+                if (!looksRemovable(name) && !k.getAbsolutePath().startsWith("/mnt/")) continue;
+                File files = new File(new File(new File(k, "Android"), "data"), pkg);
+                files = new File(files, "files");
+                String path = isUsable(files) ? files.getAbsolutePath()
+                        : (isUsable(k) ? k.getAbsolutePath() : null);
+                if (path == null) continue;
+                String free = "";
+                try {
+                    free = " (" + human(k.getUsableSpace()) + " bos)";
+                } catch (Throwable ignored) {
+                }
+                out.add(new String[]{name + free, path});
+            }
+        }
+        return out;
     }
 
     public static String describe(Context c) {

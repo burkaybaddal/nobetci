@@ -128,7 +128,11 @@
   <div class="statusbar">
     <span class="sb"><i id="stDot" class="sdot"></i><span id="stTxt">Bağlanıyor…</span></span>
     <span class="sb">WiFi <b id="stWifi">—</b></span>
+    <span class="sb">Şebeke <b id="stMob">—</b></span>
     <span class="sb">İnternet <b id="stNet">—</b></span>
+    <span class="sb">Batarya <b id="stSoc">—</b></span>
+    <span class="sb">12V <b id="stAux">—</b></span>
+    <span class="sb">Menzil <b id="stRange">—</b></span>
     <span class="sb">Süre <b id="stUp">—</b></span>
     <span class="sb">Nöbetçi <b id="stSentry">—</b></span>
   </div>
@@ -262,6 +266,8 @@ function renderStatus(){
     txt.textContent = topic() ? 'Araçtan veri yok' : 'Konu girilmedi';
     $('#stWifi').textContent='—'; $('#stNet').textContent='—';
     $('#stUp').textContent='—'; $('#stSentry').textContent='—';
+    $('#stSoc').textContent='—'; $('#stAux').textContent='—';
+    $('#stRange').textContent='—'; $('#stMob').textContent='—';
     return;
   }
   const age = o._time ? (Date.now()/1000 - o._time) : 9999;
@@ -274,6 +280,15 @@ function renderStatus(){
   $('#stNet').textContent = o.net ? 'var' : 'yok';
   $('#stUp').textContent = fmtUp(o.up);
   $('#stSentry').textContent = o.sentry ? 'açık' : 'kapalı';
+
+  // mobil sebeket
+  const mob = (o.mob && o.mob < 0) ? (o.mob + ' dBm') : '';
+  $('#stMob').textContent = (o.mobNet || '') + (mob ? ' ' + mob : (o.mobNet ? '' : '—'));
+
+  // batarya
+  $('#stSoc').textContent = (o.soc != null && o.soc >= 0) ? (o.soc + '%') : '—';
+  $('#stAux').textContent = (o.aux != null && o.aux > 0) ? (o.aux.toFixed(1) + ' V') : '—';
+  $('#stRange').textContent = (o.range != null && o.range >= 0) ? (o.range + ' km') : '—';
 
   if(o.rec){
     $('#recHint').textContent = 'Kayıt sürüyor: ' + camTr(o.recCam) + '…';

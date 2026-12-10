@@ -309,15 +309,29 @@ public class MainActivity extends Activity {
     }
 
     private void cycleStorage() {
-        int p = Store.storagePref(this);
-        int np = p == -1 ? 0 : (p == 0 ? 1 : -1);
-        Store.setStoragePref(this, np);
-        refreshDirs();
-        updateStorageBtn();
-        setStatus("Kayit yeri: " + Store.describe(this));
-        sendStatusNow();
+        final java.util.List<String[]> cands = Store.candidates(this);
+        final java.util.List<String> labels = new java.util.ArrayList<>();
+        labels.add("Otomatik (SD varsa SD)");
+        for (String[] c : cands) labels.add(c[0] + "\n" + c[1]);
+        String[] arr = labels.toArray(new String[0]);
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Kayit yeri sec")
+                .setItems(arr, (d, which) -> {
+                    if (which == 0) {
+                        Store.setCustomPath(this, "");
+                        Store.setStoragePref(this, -1);
+                    } else {
+                        String path = cands.get(which - 1)[1];
+                        Store.setCustomPath(this, path);
+                    }
+                    refreshDirs();
+                    updateStorageBtn();
+                    setStatus("Kayit yeri: " + Store.describe(this));
+                    sendStatusNow();
+                })
+                .setNegativeButton("Iptal", null)
+                .show();
     }
-
     // ---------- durum + uzak komut (ntfy cift yonlu) ----------
 
     private String ntfyServer() {
@@ -432,6 +446,12 @@ public class MainActivity extends Activity {
             o.put("net", netOnline());
             o.put("used", Store.sizeOf(photoDir) + Store.sizeOf(videoDir));
             o.put("loc", Store.describe(this).contains("[SD]") ? "SD" : "dahili");
+            o.put("soc", Vehicle.soc(this));
+            o.put("aux", Vehicle.auxVolt(this));
+            o.put("range", Vehicle.range(this));
+            o.put("chgmin", Vehicle.chargeRestMin(this));
+            o.put("mob", mobileRssi());
+            o.put("mobNet", mobileType());
             o.put("ts", System.currentTimeMillis() / 1000);
             return o.toString();
         } catch (Throwable t) {
@@ -480,6 +500,63 @@ public class MainActivity extends Activity {
             return nc != null && nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
         } catch (Throwable t) {
             return false;
+        }
+    }
+
+    /** Mobil (hucre) sinyal dBm; yoksa -1. */
+    private int mobileRssi() {
+        try {
+            android.telephony.TelephonyManager tm =
+                    (android.telephony.TelephonyManager) getSystemService(Context.TELEPHONY_SERVICE);
+            if (tm == null) return -1;
+            android.telephony.SignalStrength ss = null;
+            try {
+                Object v = tm.getClass().getMethod("getSignalStrength").invoke(tm);
+                if (v instanceof android.telephony.SignalStrength) ss = (android.telephony.SignalStrength) v;
+            } catch (Throwable ignored) {
+            }
+            if (ss != null) {
+                try {
+                    java.lang.reflect.Method m = ss.getClass().getMethod("getCellSignalStrengths");
+                    Object list = m.invoke(ss);
+                    if (list instanceof Iterable) {
+                        for (Object o : (Iterable<?>) list) {
+                            try {
+                                int dbm = (Integer) o.getClass().getMethod("getDbm").invoke(o);
+                                if (dbm < 0) return dbm;
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+                try {
+                    Object d = ss.getClass().getMethod("getDbm").invoke(ss);
+                    if (d instanceof Integer && (Integer) d < 0) return (Integer) d;
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1;
+    }
+
+    private String mobileType() {
+        try {
+            android.telephony.TelephonyManager tm =
+                    (android.telephony.TelephonyManager) getSystemService(Context.TELEPHONY_SERVICE);
+            if (tm == null) return "";
+            int t = tm.getDataNetworkType();
+            switch (t) {
+                case 20: return "5G";
+                case 13: return "4G";
+                case 3:  return "3G";
+                case 2:  return "EDGE";
+                case 1:  return "GPRS";
+                default: return t > 0 ? "mobil" : "";
+            }
+        } catch (Throwable t) {
+            return "";
         }
     }
 
