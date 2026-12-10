@@ -238,13 +238,15 @@ public class MainActivity extends Activity {
                 ok = false;
                 detail = t.getClass().getSimpleName() + ": " + t.getMessage();
             }
+            final boolean fOk = ok;
             final String head = (ok ? "OK " : "HATA ") + detail + "\n" + base.getAbsolutePath();
+            final String basePath = base.getAbsolutePath();
             final String diag = Store.diagnose(this);
             final String parkLog = tailParkLog();
             runOnUiThread(() -> {
-                setStatus("Disk testi: " + (ok ? "OK" : "HATA"));
+                setStatus("Disk testi: " + (fOk ? "OK" : "HATA"));
                 try {
-                    Toast.makeText(this, (ok ? "Yazilabilir: " : "Yazilamiyor: ") + base.getAbsolutePath(),
+                    Toast.makeText(this, (fOk ? "Yazilabilir: " : "Yazilamiyor: ") + basePath,
                             Toast.LENGTH_LONG).show();
                     new android.app.AlertDialog.Builder(this)
                             .setTitle("Disk testi")
