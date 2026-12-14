@@ -163,7 +163,7 @@ public final class ControlLoop {
             // ADB yardimcisi: erisilebilirlik + izleyici + tani
             final String res;
             String adbSetup = AdbHelper.setup(c);
-            if (adbSetup.startsWith("ADB yok")) {
+            if (adbSetup.startsWith("ADB YOK")) {
                 // ADB yoksa yine de yerel yolları dene
                 boolean local = Protection.isEnabled(c) || Protection.enable(c);
                 res = adbSetup + " | yerel koruma=" + (local ? "ACIK" : "kapali")

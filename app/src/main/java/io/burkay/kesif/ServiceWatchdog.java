@@ -27,6 +27,9 @@ public class ServiceWatchdog extends BroadcastReceiver {
             if (p.getBoolean(SentinelService.PREF_AUTO, false)) {
                 SentinelService.start(c);
             }
+            if (p.getBoolean("adb_helper", false)) {
+                AdbHelperService.start(c);
+            }
         } catch (Throwable ignored) {
         }
     }

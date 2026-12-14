@@ -446,7 +446,12 @@ Kaynak: `github.com/yoldas-io/yoldas` (resmî belgeler), `github.com/homeo26/byd
 | 2.6 | Watchdog 5 dk garantisi | Kabul edildi — backoff eklendi, kesin zaman iddia edilmiyor |
 | 2.7 | FGS türü | Açık — `dataSync` kullanılıyor; gerçek SDK_INT telemetrisi bekliyor |
 | 2.8 | `WRITE_SECURE_SETTINGS` | Açık — normal uygulama alamaz; ADB yolu eklendi |
-| — | **ADB yardımcısı (yeni)** | **Uygulandı** — `AdbKey`, `AdbClient`, `AdbHelper` |
+| — | **ADB yardımcısı (yeni)** | **Uygulandı + düzeltildi** — `AdbKey`, `AdbClient`, `AdbHelper`, `AdbHelperService` |
+| — | İlk eşleşme (pairing) | **Düzeltildi** — imza 1 kez, sonra `AUTH_PUBKEY`; önce imza sonsuz döngüdeydi |
+| — | Uzun shell komutları | **Düzeltildi** — okuma zaman aşımı komut başına (önceden 2-4 sn'de kesiliyordu) |
+| — | Stream id / ACK eşleşmesi | **Düzeltildi** — `OKAY/WRTE/CLSE` arg0/arg1 doğru yorumlanıyor |
+| — | APK push | **Düzeltildi** — `exec:` + `/data/local/tmp` (ikili güvenli), boyut doğrulamalı |
+| — | Öldürülünce yeniden başlatma | **Düzeltildi** — ayrı süreç `:adb` (`AdbHelperService`); eski thread ana süreçle ölüyordu |
 | — | Siyah foto | Düzeltildi — GL doku koordinatları `0..1` ayrıldı |
 
 ## 14. Kullanıcı için tek seferlik adım (zorunlu)
@@ -536,4 +541,152 @@ reflect yolu çalışmazsa bu yedek yol denenebilir.
 | DiLink 100 | 23 | Qualcomm 778G | 12 | 23.1.x |
 | DiLink 150 | 34 | BYD 9000 | 13 | 34.1.x |
 
+## 16. ADB yardımcısı — cihazda doğrulama adımları
 
+Kod tarafında pairing, zaman aşımı, stream id, push ve ayrı süreç bekçisi
+düzeltildi. Cihazda doğrulamak için sırayla:
+
+1. **Araçta (bir kez):** BYD TestTools → `Wireless adb debug switch` + `Debug mode
+   when USB is connected` açık. "Hata ayıklamaya izin ver" → **Her zaman izin ver**.
+2. **Telefondan kontrol (opsiyonel):** `adb connect 192.168.10.10:5555` →
+   `adb devices` cihazı görüyor mu? (Araç Wi-Fi'sine bağlıyken.)
+3. **Nöbetçi'de:** `ADB yardimci` düğmesine bas. Beklenen mesaj:
+   `ADB BAGLI <ip>:<port> sdk=.. erisilebilirlik=ACIK izleyici=ACIK`.
+   - `ADB YOK: onay bekleniyor...` → araç ekranındaki izin penceresini onayla.
+   - `ADB YOK: ... portlar: (okunamadi)` → `/proc/net/tcp` kapalı; bilinen
+     portlar (5555/5037/5556...) yine denenir.
+4. **Tanı:** `ADB yardimci` düğmesine **uzun bas** → durum çubuğunda `ADB tani:`
+   çıktısı (id, sdk, erişilebilirlik listesi, ana süreç, sürüm).
+5. **Kurulum testi:** `Guncelle` → APK indirilince "ADB ile sessiz kurulum
+   deneniyor..." ve `Kurulum basarili (sessiz)` görülmeli. Görülmezse mesajdaki
+   `pm install` hatası doğrudan nedeni verir.
+6. **Yeniden başlatma testi:** Uygulamayı zorla durdur (`Ayarlar > Uygulamalar >
+   Zorla durdur`). `AdbHelperService` (`:adb` süreci) 45 sn içinde ana süreci
+   yeniden başlatmalı; 10 dk içinde en fazla 6 deneme.
+7. **Bildirim:** "Nobetci ADB yardimci" bildirimi sürekli görünür olmalı; yoksa
+   servis ölmüş demektir.
+
+Bilinen sınır: ADB bağlantısı için araçta wireless adb açık kalmalıdır. Araç
+tamamen kapanıp adbd durursa yardımcı bağlanamaz; bu durumda Yoldaş gibi araç
+uyandırma (Wi-Fi/CPU) mekanizması ayrıca gerekir.
+
+## 17. TestTools açılmıyor / ADB yardımcı tepki vermiyor (kök neden + çözüm)
+
+Kaynaklar: `wheregoes/byd-dolphin-hacking` `docs/sideloading-guide.md`,
+`docs/sideloading-internals.md`, `docs/decompiled-apks-install-vectors.md`
+ve `byd-apps` README (hepsi MIT). Tarih: 2026-12.
+
+### 17.1 TestTools neden bulunamıyor
+
+- TestTools/ADB ekranı **uygulama menüsünde yoktur**. `com.byd.byddevelopmenttools`
+  (priv-app) içindeki gizli **mühendislik menüsünden** açılır.
+- Bu menü **şifre korumalıdır** ve şifre **head unit IMEI'sinden türetilir**:
+  `electro.app.br/usb` sayfasına **IMEI'nin son 6 hanesi** girilir.
+- IMEI: **Ayarlar > Sistem > Hakkında** ekranında. (Uygulamamız artık IMEI'yi,
+  son 6 hanesini ve ülke kodunu **ADB yardımcı > Cihaz bilgisi** menüsünde gösterir.)
+- TestTools açıldıktan sonra sırayla: **Wireless adb debug switch** aç,
+  **Debug mode when USB is connected** aç, araç ekranındaki RSA parmak izi
+  penceresinde **"Her zaman izin ver"**.
+
+### 17.2 TestTools açılamıyorsa alternatif girişler
+
+`BydDevelopmentTools` manifestinde şu aktiviteler var (uygulamamız sırayla dener):
+
+| Aktivite | Action |
+|---|---|
+| `.ADBSettingsActivity` | `android.byd.intent.action.ADB_SETTINGS` |
+| `.DevelopmentSettingsActivity` | `android.byd.intent.action.DEVELOPMENT_SETTINGS` |
+| `.VerificationActivity` | `android.byd.intent.action.INPUT_CODE_VERIFICATION` |
+
+Not: Bir kısmı `exported=false` olabilir; bizim uygulamadan açılamazsa hata
+metni nedenini (SecurityException / paket yok) doğrudan gösterir. O durumda
+standart `Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS` denenir.
+
+### 17.3 "ADB yardimci" tuşu neden tepki vermiyordu
+
+1. **En önemli neden: yüklü APK eskiydi.** Yerelde 29 commit birikmiş, `origin/main`
+   gerisinde kalmıştı; APK'yı üreten GitHub Actions yalnızca **push** ile çalışır.
+   Bu yüzden ADB düzeltmeleri araca hiç ulaşmamıştı.
+2. Eski kodda düğme, tarama bitene kadar **hiçbir şey yazmıyordu**; tarama
+   48 deneme × birkaç saniye = **dakikalarca** sürebiliyordu (tepki yok sanılır).
+3. Eski kodda **ilk eşleşme (pairing) hatalıydı**; "izin ver" penceresi hiç açılmıyordu.
+
+Düzeltmeler:
+- ADB düğmesi artık **menü** açar; her seçim **anında** durum yazar ve sonucu
+  kaydırılabilir/ seçilebilir bir pencerede gösterir.
+- "Tüm adresleri test et" her `IP:port` için **TCP açık mı / el sıkışma / onay
+  bekleniyor** bilgisini tek tek yazar → bağlanmama nedeni doğrudan görünür.
+- Bağlantı öncesi `adbd 5555` dinliyor mu diye ayrıca bakılır.
+
+### 17.4 BYD "Auto-start Management" — arka plan ölümlerinin asıl nedeni
+
+`byd-apps` README'sinden (DiLink 3'te ölçülmüş):
+
+- `Ayarlar > Uygulamalar > Auto-start Management` ekranı bir **engel (block)
+  listesidir ve anahtarlar TERS çalışır**: satır **AÇIK** = otomatik başlatma
+  **kapalı**, satır **KAPALI** = **izinli**.
+- Liste **APK dizinine** göre anahtarlanır → **her kurulum/güncellemeden sonra
+  yeniden kontrol edilmelidir**.
+- Satır AÇIK iken arka plan uygulaması `BOOT_COMPLETED` **hiç almamış**.
+
+Yapılacak: Nöbetçi satırını **KAPALI** yap (izinli). `ADB yardimci > ADB ayarlarini
+ac` seçeneği, BYD ekranları açılamazsa son çare olarak **uygulama ayarları**
+ekranını açar; oradan `Pil`/`Auto-start` bölümüne geçilir.
+
+### 17.5 ADB mümkün değilse: USB kurulum (yedek yol)
+
+- USB'de `Third Party Apps <ülkeKodu>` klasörü (ülke kodu: `sys.byd.countrycode`;
+  uygulama artık **Cihaz bilgisi** ekranında gösteriyor), içine APK.
+- USB takılınca şifre: **`BYD6125F`** (Hindistan `130820`).
+- Avrupa/Avustralya/Japonya birimleri `Application Installation <kod>` kullanır
+  ve bulut doğrulaması ister.
+- APK kısıtı: **ARM64, targetSdk ≤ 33, minSdk ≤ 29**.
+
+### 17.6 Doğru sıra (özet)
+
+1. **ADB yardimci > Cihaz bilgisi** → IMEI son 6 hane + ülke kodu.
+2. **ADB yardimci > ADB ayarlarini ac (TestTools)** → açılmazsa IMEI şifresiyle
+   mühendislik menüsünden TestTools.
+3. Wireless adb + USB debug aç → araçta **Her zaman izin ver**.
+4. **ADB yardimci > Baglan + kur** → `ADB BAGLI ...` görmelisin.
+5. **ADB yardimci > Tum adresleri test et** → bağlanmıyorsa nedeni satır satır.
+6. **Ayarlar > Uygulamalar > Auto-start Management** → Nöbetçi satırı **KAPALI**.
+
+## 18. Güncelleme neden hiç ulaşmıyordu? (imza + push)
+
+İki ayrı kök neden bulundu:
+
+1. **Push edilmemiş commit'ler:** yerel `main`, `origin/main`'in **29 commit
+   önündeydi**. GitHub Actions yalnızca **push** ile APK üretir → araçtaki APK
+   eski koddan kalma. Düzeltmeler GitHub'a gitmedikçe araca inmez.
+2. **Kararsız imza anahtarı:** `assembleDebug` her CI koşusunda yeni bir debug
+   anahtarı üretiyordu. Anahtar her seferinde değişince `pm install -r` /
+   "APK kur" **`INSTALL_FAILED_UPDATE_INCOMPATIBLE`** ile reddedilir. Yani
+   güncelleme hiçbir zaman üstüne kurulamıyordu.
+
+Düzeltme:
+- `keystore/nobetci.jks` eklendi; `app/build.gradle` hem `debug` hem `release`
+  derlemesini **bu sabit anahtarla** imzalıyor. Bundan sonra tüm derlemeler
+  birbiri üstüne kurulabilir. (Anahtar parolası: `nobetci123`, alias `nobetci`;
+  bu bir gizlilik anahtarı değil, sadece güncelleme sürekliliği içindir.)
+- Gradle/Android Studio olmadan derleme: **`tools/build_apk.ps1`**
+  (`ANDROID_SDK` gerekir; build-tools **35.x** kullanın, 34'ün `d8`'i Java 17
+  sınıflarında NPE veriyor).
+- Bilgisayardan kurulum: **`tools/install_adb.ps1`** (`adb` yoksa indirir,
+  `adb connect 192.168.10.10:5555`, `install -r`).
+
+Hazır APK: `dist/nobetci-1.0.900.apk` (bu commit ile üretildi, yukarıdaki
+anahtarla imzalı).
+
+> **İlk kurulum notu:** Araçtaki eski APK **bilinmeyen bir anahtarla** imzalı
+> olduğu için üstüne kurulamaz. Bir kez kaldırmak gerekir:
+> `adb uninstall io.burkay.kesif` (veya `install_adb.ps1 -Uninstall`).
+> Bu, uygulama ayarlarını siler; sonrasındaki güncellemeler sorunsuz üstüne kurulur.
+
+### 18.1 Bu makinede derleme (özet)
+
+```powershell
+$env:ANDROID_SDK = "C:\Android\Sdk"      # build-tools 35.x + platforms/android-33..34
+.\tools\build_apk.ps1 -VersionCode 901
+.\tools\install_adb.ps1 -Uninstall       # sadece ilk sefer
+```

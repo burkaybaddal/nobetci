@@ -2,6 +2,7 @@ package io.burkay.kesif;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -30,6 +31,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -69,6 +71,7 @@ public class MainActivity extends Activity {
     private Button storageBtn;
     private Button parkBtn;
     private Button diskBtn;
+    private Button korumaBtn;
     private SeekBar sensBar;
     private EditText topicEdit;
     private EditText serverEdit;
@@ -157,7 +160,9 @@ public class MainActivity extends Activity {
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{
                     Manifest.permission.WRITE_EXTERNAL_STORAGE,
-                    Manifest.permission.READ_EXTERNAL_STORAGE}, 10);
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.READ_PHONE_STATE,
+                    Manifest.permission.CAMERA}, 10);
         }
         createChannel();
         startKeepAlive();
@@ -607,7 +612,7 @@ public class MainActivity extends Activity {
         Button updateBtn = new Button(this);
         updateBtn.setText("Guncelle");
         updateBtn.setTextSize(10f);
-        Button korumaBtn = new Button(this);
+        korumaBtn = new Button(this);
         korumaBtn.setText(Protection.isEnabled(this) ? "Koruma: ACIK" : "Koruma: kapali");
         korumaBtn.setTextSize(10f);
         Button adbBtn = new Button(this);
@@ -692,13 +697,7 @@ public class MainActivity extends Activity {
         parkBtn.setOnClickListener(v -> togglePark());
         diskBtn.setOnClickListener(v -> diskTest());
         updateBtn.setOnClickListener(v -> doUpdate());
-        adbBtn.setOnClickListener(v -> new Thread(() -> {
-            String r = AdbHelper.setup(this);
-            runOnUiThread(() -> {
-                korumaBtn.setText(Protection.isEnabled(this) ? "Koruma: ACIK" : "Koruma: kapali");
-                setStatus("ADB: " + r);
-            });
-        }).start());
+        adbBtn.setOnClickListener(v -> adbMenu());
         korumaBtn.setOnClickListener(v -> {
             boolean ok = Protection.enable(this);
             korumaBtn.setText(Protection.isEnabled(this) ? "Koruma: ACIK" : "Koruma: kapali");
@@ -715,6 +714,10 @@ public class MainActivity extends Activity {
         updateBtn.setOnLongClickListener(v -> {
             String r = Updater.openInstaller(this, Updater.downloadedApk(this));
             setStatus("APK kur: " + r);
+            return true;
+        });
+        adbBtn.setOnLongClickListener(v -> {
+            adbMenu();
             return true;
         });
         updateStorageBtn();
@@ -800,6 +803,82 @@ public class MainActivity extends Activity {
 
     private void setStatus(String s) {
         runOnUiThread(() -> statusBar.setText(s));
+    }
+
+    /** ADB dugmesi: ne yapmak istedigini sorar (tek tusla sessizce beklemek yerine). */
+    private void adbMenu() {
+        final String[] items = {
+                "Baglan + kur (ADB)",
+                "Tum adresleri test et (tani)",
+                "ADB ayarlarini ac (TestTools)",
+                "Cihaz bilgisi (IMEI / ulke kodu)",
+                "ADB tani (bagliyken)",
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("ADB yardimci")
+                .setItems(items, (d, w) -> {
+                    switch (w) {
+                        case 0:
+                            runAdb("ADB araniyor...", "ADB kurulum",
+                                    () -> AdbHelper.setup(this));
+                            break;
+                        case 1:
+                            runAdb("Adresler test ediliyor...", "ADB adres testi",
+                                    () -> AdbHelper.probeTable(this));
+                            break;
+                        case 2:
+                            setStatus("ADB ayarlari aciliyor...");
+                            showText("ADB ayarlari", BydDevTools.openAdbSettings(this));
+                            break;
+                        case 3:
+                            showText("Cihaz bilgisi", DeviceInfo.summary(this));
+                            break;
+                        default:
+                            runAdb("ADB tani...", "ADB tani", () -> AdbHelper.diag(this));
+                            break;
+                    }
+                })
+                .setNegativeButton("Kapat", null)
+                .show();
+    }
+
+    /** Uzun suren islemi arka planda calistirir; hemen durum yazar, sonucu pencerede gosterir. */
+    private void runAdb(String progress, String title, java.util.concurrent.Callable<String> job) {
+        setStatus(progress);
+        Toast.makeText(this, progress, Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            String r;
+            try {
+                r = job.call();
+            } catch (Throwable e) {
+                r = "HATA: " + e.getClass().getSimpleName()
+                        + (e.getMessage() == null ? "" : " " + e.getMessage());
+            }
+            final String out = r == null ? "(bos sonuc)" : r;
+            runOnUiThread(() -> {
+                setStatus(title + ": " + out.replace('\n', ' '));
+                if (korumaBtn != null) {
+                    korumaBtn.setText(Protection.isEnabled(this) ? "Koruma: ACIK" : "Koruma: kapali");
+                }
+                showText(title, out);
+            });
+        }, "adb-ui").start();
+    }
+
+    /** Kaydirilabilir, secilebilir metin penceresi. */
+    private void showText(String title, String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(11f);
+        tv.setTextIsSelectable(true);
+        tv.setPadding(16, 16, 16, 16);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(tv);
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(sv)
+                .setPositiveButton("Kapat", null)
+                .show();
     }
 
     private void startAll() {

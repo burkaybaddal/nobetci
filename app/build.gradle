@@ -21,12 +21,27 @@ android {
         versionName "1.0." + appVc
     }
 
+    // Sabit imza anahtari: her derlemede ayni anahtar kullanilirsa uygulama
+    // ustune guncelleme (pm install -r / APK kur) calisir. Debug anahtari her
+    // CI kosusunda yeniden uretildigi icin guncellemeler "imza uyusmuyor"
+    // hatasiyla reddediliyordu.
+    signingConfigs {
+        nobetci {
+            storeFile file("../keystore/nobetci.jks")
+            storePassword "nobetci123"
+            keyAlias "nobetci"
+            keyPassword "nobetci123"
+        }
+    }
+
     buildTypes {
         debug {
             minifyEnabled false
+            signingConfig signingConfigs.nobetci
         }
         release {
             minifyEnabled false
+            signingConfig signingConfigs.nobetci
         }
     }
 

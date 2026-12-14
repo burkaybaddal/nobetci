@@ -1,7 +1,6 @@
 package io.burkay.kesif;
 
 import android.content.Context;
-import android.os.Environment;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -13,15 +12,17 @@ import java.io.FileOutputStream;
  * sonra sunlari yapar:
  *  - Erisilebilirlik (koruma) servisini menuye girmeden acar
  *  - APK'yi sessizce kurar (pm install -r)
- *  - Uygulama olduruyse yeniden baslatir (periyodik)
+ *  - Uygulama olduruyse yeniden baslatir (ayri surecte, AdbHelperService)
  */
 public final class AdbHelper {
 
-    private static final String PKG = "io.burkay.kesif";
+    static final String PKG = "io.burkay.kesif";
     private static final int T = 6000;
+    private static final int CONNECT_TIMEOUT = 1200;
+    private static final int MAX_ATTEMPTS = 48;
 
     private static AdbClient client;
-    private static volatile boolean watcherRun = false;
+    private static volatile String lastAdbStatus = "baglanti yok";
 
     private AdbHelper() {
     }
@@ -31,54 +32,140 @@ public final class AdbHelper {
     }
 
     public static synchronized AdbClient conn(Context c) {
-        if (client != null && client.connected()) return client;
+        if (client != null) {
+            if (client.connected() && client.ping()) return client;
+            client.close();
+            client = null;
+        }
         AdbKey key = AdbKey.get(c);
-        if (key == null) return null;
+        if (key == null) {
+            lastAdbStatus = "RSA anahtari uretilemedi";
+            return null;
+        }
 
-        // 1) adbd'nin dinledigi portlari bul
-        java.util.List<Integer> ports = listeningPorts();
-        // 2) Bu cihazin TUM yerel IP'leri (Wi-Fi 192.168.x.x dahil) + loopback
-        java.util.List<String> hosts = new java.util.ArrayList<>();
-        hosts.add("127.0.0.1");
-        hosts.addAll(localIps());
-
-        // Once: gercek dinlenen port x gercek IP kombinasyonlari
-        for (String host : hosts) {
-            for (int p : ports) {
+        String best = null;
+        int attempts = 0;
+        outer:
+        for (String host : hosts(c)) {
+            for (int p : ports()) {
+                if (attempts++ >= MAX_ATTEMPTS) break outer;
                 AdbClient cl = new AdbClient();
-                if (cl.connect(key, host, p, 4000)) {
+                if (cl.connect(key, host, p, CONNECT_TIMEOUT)) {
                     client = cl;
+                    lastAdbStatus = "bagli " + host + ":" + p;
                     return cl;
                 }
-                lastAdbStatus = cl.status();
+                String s = cl.status();
                 cl.close();
+                if (preferStatus(s)) best = s;
+                else if (best == null) best = s;
             }
         }
-        // Sonra: yaygin portlar (dinlenen port listesi bossa)
-        for (String host : hosts) {
-            for (int p : new int[]{5555, 5556, 5557, 5038}) {
-                AdbClient cl = new AdbClient();
-                if (cl.connect(key, host, p, 2000)) {
-                    client = cl;
-                    return cl;
-                }
-                lastAdbStatus = cl.status();
-                cl.close();
-            }
-        }
+        lastAdbStatus = best != null ? best : "baglanti yok";
         return null;
     }
 
-    private static volatile String lastAdbStatus = "baglanti yok";
+    /** Denenecek adresler (aracin Wi-Fi IP'si, yerel IP'ler, loopback). */
+    static java.util.List<String> hosts(Context c) {
+        java.util.List<String> hosts = new java.util.ArrayList<>();
+        // 1) Aracin gercek Wi-Fi IP'si (adbd burada dinler; 192.168.10.10)
+        String wifi = c == null ? null : wifiIp(c);
+        if (wifi != null) hosts.add(wifi);
+        // 2) Tum yerel IPv4'ler
+        for (String ip : localIps()) if (!hosts.contains(ip)) hosts.add(ip);
+        // 3) Loopback (bazi surumlerde burada da dinler)
+        if (!hosts.contains("127.0.0.1")) hosts.add("127.0.0.1");
+        // 4) Bilinen arac IP'si (wlan0'a atanmamis olsa da dene)
+        if (!hosts.contains("192.168.10.10")) hosts.add("192.168.10.10");
+        return hosts;
+    }
+
+    /** Denenecek portlar: bilinen ADB portlari once, sonra LISTEN edenler. */
+    static java.util.List<Integer> ports() {
+        java.util.LinkedHashSet<Integer> ports = new java.util.LinkedHashSet<>();
+        ports.add(5555);
+        ports.add(5037);
+        ports.add(5556);
+        ports.add(5557);
+        ports.add(5558);
+        ports.addAll(listeningPorts());
+        return new java.util.ArrayList<>(ports);
+    }
+
+    /**
+     * Her adres/port icin ne oldugunu tek tek yazar: TCP acik mi, el sikisma oldu mu,
+     * onay mi bekleniyor. "Baglanmiyor" durumunda nedeni dogrudan bu tablo verir.
+     */
+    public static String probeTable(Context c) {
+        StringBuilder sb = new StringBuilder();
+        AdbKey key = AdbKey.get(c);
+        if (key == null) return "RSA anahtari uretilemedi";
+        sb.append("wifi=").append(wifiIp(c)).append("  sdk=")
+                .append(android.os.Build.VERSION.SDK_INT).append('\n');
+        sb.append("adbd 5555: ")
+                .append(DeviceInfo.adbPortOpen() ? "DINLIYOR" : "kapali").append("\n\n");
+        int open = 0;
+        for (String host : hosts(c)) {
+            for (int p : ports()) {
+                String tcp;
+                boolean tcpOk = false;
+                long t0 = System.currentTimeMillis();
+                try (java.net.Socket s = new java.net.Socket()) {
+                    s.connect(new java.net.InetSocketAddress(host, p), 700);
+                    tcpOk = true;
+                    tcp = "TCP acik";
+                } catch (Throwable e) {
+                    tcp = "TCP yok (" + e.getClass().getSimpleName() + ")";
+                }
+                long dt = System.currentTimeMillis() - t0;
+                String hans = "-";
+                if (tcpOk) {
+                    open++;
+                    AdbClient cl = new AdbClient();
+                    boolean ok = cl.connect(key, host, p, 4000);
+                    hans = ok ? "BAGLANDI" : cl.status();
+                    cl.close();
+                }
+                sb.append(host).append(':').append(p).append("  ")
+                        .append(tcp).append(" (").append(dt).append("ms)  ")
+                        .append(hans).append('\n');
+            }
+        }
+        if (open == 0) {
+            sb.append("\nHicbir port acik degil. TestTools'ta 'Wireless adb debug switch' ")
+                    .append("acik degil ya da adbd durmus olabilir.");
+        }
+        return sb.toString();
+    }
+
+    /** "onay bekleniyor" gibi kullaniciya anlamli durumlari one cikar. */
+    private static boolean preferStatus(String s) {
+        return s != null && (s.contains("onay") || s.contains("izin"));
+    }
 
     public static String lastStatus() {
         return lastAdbStatus;
     }
 
+    /** Wi-Fi IP'si (WifiManager). */
+    private static String wifiIp(Context c) {
+        try {
+            android.net.wifi.WifiManager wm =
+                    (android.net.wifi.WifiManager) c.getApplicationContext()
+                            .getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) return null;
+            int ip = wm.getConnectionInfo().getIpAddress();
+            if (ip == 0) return null;
+            return (ip & 0xff) + "." + ((ip >> 8) & 0xff) + "."
+                    + ((ip >> 16) & 0xff) + "." + ((ip >> 24) & 0xff);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     /** Cihazin tum yerel IPv4 adresleri (wlan0 vb.). */
     private static java.util.List<String> localIps() {
         java.util.List<String> out = new java.util.ArrayList<>();
-        // /proc/net/fib_trie veya NetworkInterface ile
         try {
             java.util.Enumeration<java.net.NetworkInterface> en =
                     java.net.NetworkInterface.getNetworkInterfaces();
@@ -101,18 +188,28 @@ public final class AdbHelper {
 
     /** Test icin: hangi IP'ler ve portlar var. */
     public static String probeInfo() {
+        return probeInfo(null);
+    }
+
+    public static String probeInfo(Context c) {
         StringBuilder sb = new StringBuilder();
+        String wifi = c == null ? null : wifiIp(c);
+        if (wifi != null) sb.append("wifi=").append(wifi).append(' ');
         sb.append("IP'ler: ");
-        for (String h : localIps()) sb.append(h).append(' ');
-        if (sb.toString().endsWith(": ")) sb.append("(yok) ");
+        java.util.List<String> ips = localIps();
+        if (ips.isEmpty()) sb.append("(yok) ");
+        for (String h : ips) sb.append(h).append(' ');
         sb.append("| portlar: ");
-        for (int p : listeningPorts()) sb.append(p).append(' ');
+        java.util.List<Integer> ps = listeningPorts();
+        if (ps.isEmpty()) sb.append("(okunamadi) ");
+        for (int p : ps) sb.append(p).append(' ');
         return sb.toString().trim();
     }
 
     /**
-     * /proc/net/tcp{,6}'den 127.0.0.1 uzerinde LISTEN eden portlari okur.
-     * adbd genelde bunlardan birinde olur.
+     * /proc/net/tcp{,6}'den LISTEN eden portlari okur.
+     * Adres filtresi YOK: adbd 0.0.0.0, 127.0.0.1 veya dogrudan wlan IP'sinde
+     * dinleyebilir; hangisi olursa olsun portu denemek gerekir.
      */
     private static java.util.List<Integer> listeningPorts() {
         java.util.List<Integer> out = new java.util.ArrayList<>();
@@ -133,21 +230,15 @@ public final class AdbHelper {
                     if (!"0A".equalsIgnoreCase(f[3])) continue;
                     String[] ap = f[1].split(":");
                     if (ap.length != 2) continue;
-                    String addr = ap[0].toUpperCase();
-                    // 0100007F = 127.0.0.1, 00000000 = 0.0.0.0 (tum arayuzler),
-                    // 00000000000000000000000001000000 = ::1, ...0000 = ::
-                    boolean any = addr.equals("0100007F") || addr.equals("00000000")
-                            || addr.equals("00000000000000000000000001000000")
-                            || addr.equals("00000000000000000000000000000000");
-                    if (!any) continue;
                     try {
                         int port = Integer.parseInt(ap[1], 16);
-                        if (port > 1024 && !out.contains(port)) out.add(port);
+                        if (port > 1024 && port != 5037 && !out.contains(port)) out.add(port);
                     } catch (Throwable ignored) {
                     }
                 }
                 r.close();
             } catch (Throwable ignored) {
+                // Android 10+ bazi surumlerde /proc/net/tcp kapali olabilir.
             }
         }
         return out;
@@ -155,9 +246,9 @@ public final class AdbHelper {
 
     public static synchronized String status(Context c) {
         AdbClient cl = conn(c);
-        if (cl == null) return "ADB: baglanti yok (aracta wireless adb acik mi?)";
+        if (cl == null) return "ADB: baglanti yok (" + lastAdbStatus + ")";
         String who = cl.shellLine("echo ok", T);
-        return "ADB: bagli" + (who != null ? "" : " (yanit yok)");
+        return "ADB: bagli " + cl.host() + ":" + cl.port() + (who != null ? "" : " (yanit yok)");
     }
 
     /** Erisilebilirligi ADB ile acar. Basariliysa true. */
@@ -165,7 +256,13 @@ public final class AdbHelper {
         AdbClient cl = conn(c);
         if (cl == null) return false;
         String comp = accessibilityComponent();
-        cl.shell("settings put secure enabled_accessibility_services " + comp, T);
+        String cur = cl.shellLine("settings get secure enabled_accessibility_services", T);
+        if (cur == null || "null".equals(cur.trim())) cur = "";
+        cur = cur.trim();
+        if (!cur.contains(comp)) {
+            String neu = cur.isEmpty() ? comp : (cur.endsWith(":") ? cur + comp : cur + ":" + comp);
+            cl.shell("settings put secure enabled_accessibility_services '" + neu + "'", T);
+        }
         cl.shell("settings put secure accessibility_enabled 1", T);
         String list = cl.shellLine("settings get secure enabled_accessibility_services", T);
         return list != null && list.contains(KeepAccessibility.class.getName());
@@ -175,7 +272,7 @@ public final class AdbHelper {
     public static int installedVersion(Context c) {
         AdbClient cl = conn(c);
         if (cl == null) return -1;
-        String out = cl.shellLine("dumpsys package " + PKG + " | grep versionCode", T);
+        String out = cl.shellLine("dumpsys package " + PKG + " | grep -m1 versionCode", T);
         if (out == null) return -1;
         int i = out.indexOf("versionCode=");
         if (i < 0) return -1;
@@ -190,41 +287,56 @@ public final class AdbHelper {
     }
 
     /**
-     * APK'yi sessizce kurar: /sdcard'a kopyalar, pm install -r calistirir.
-     * Sistem yukleyici arayuzu GEREKMEZ.
+     * APK'yi sessizce kurar.
+     *
+     * Once /data/local/tmp'ye ikili-guvenli "exec:" ile aktarilir (adb install
+     * gibi). Bu yol erisim izni gerektirmez ve FUSE kisitlarindan etkilenmez.
+     * Aktarim olmazsa uygulamanin dis klasorune (sdcard) dusulur.
      */
     public static String installApk(Context c, File apk) {
         if (apk == null || !apk.exists()) return "APK yok";
         AdbClient cl = conn(c);
         if (cl == null) return "ADB baglanti yok";
 
-        File dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-        File dst = new File(dl, "nobetci_update.apk");
-        try {
-            copy(apk, dst);
-        } catch (Throwable t) {
-            return "kopyalama hata: " + t.getClass().getSimpleName();
-        }
-        // shell uid bu yolu okuyabilir
-        cl.shell("chmod 644 " + dst.getAbsolutePath(), T);
-        String out = cl.shell("pm install -r \"" + dst.getAbsolutePath() + "\"", 90000);
-        String res = out == null ? "yanit yok" : out.trim();
-        if (res.contains("Success")) {
+        String remote = "/data/local/tmp/nobetci_update.apk";
+        cl.shell("rm -f " + remote, T);
+        boolean pushed = cl.push(apk, remote, 180000);
+
+        if (!pushed) {
+            // Yedek yol: uygulama dis klasoru (WRITE_EXTERNAL_STORAGE gerekmez).
             try {
-                dst.delete();
+                File dir = c.getExternalFilesDir(null);
+                if (dir != null) {
+                    File dst = new File(dir, "nobetci_update.apk");
+                    copy(apk, dst);
+                    cl.shell("chmod 644 '" + dst.getAbsolutePath() + "'", T);
+                    remote = dst.getAbsolutePath();
+                    pushed = true;
+                }
             } catch (Throwable ignored) {
             }
+        }
+        if (!pushed) return "APK aktarilamadi (push basarisiz)";
+
+        String out = cl.shell("pm install -r -t '" + remote + "'", 240000);
+        cl.shell("rm -f '" + remote + "'", T);
+        String res = out == null ? "yanit yok" : out.trim();
+        if (res.contains("Success")) {
             return "Kurulum basarili (sessiz)";
         }
-        return "Kurulum: " + (res.length() > 160 ? res.substring(0, 160) : res);
+        if (res.isEmpty()) res = "bos yanit";
+        return "Kurulum: " + (res.length() > 200 ? res.substring(0, 200) : res);
     }
 
-    /** Uygulama calisiyor mu? */
-    public static boolean running(Context c) {
-        AdbClient cl = conn(c);
+    /** Ana surec (io.burkay.kesif), yardimci surec (:adb) HARIC calisiyor mu? */
+    public static boolean mainRunning(AdbClient cl) {
         if (cl == null) return false;
-        String p = cl.shellLine("pidof " + PKG, T);
+        String p = cl.shellLine("ps -A -o NAME | grep -x " + PKG, T);
         return p != null && !p.trim().isEmpty();
+    }
+
+    public static boolean running(Context c) {
+        return mainRunning(conn(c));
     }
 
     /** Uygulamayi baslatir. */
@@ -236,62 +348,71 @@ public final class AdbHelper {
     }
 
     /**
-     * Izleyici: uygulama olduyse yeniden baslatir (Yoldas yardimcisi gibi).
-     * 10 dk icinde en fazla 6 deneme.
+     * Ayri surecte calisan izleyiciyi baslatir. Boylece ana surec oldurulse bile
+     * (Yoldas yardimcisi gibi) uygulamayi yeniden baslatabilir.
      */
-    public static synchronized void startWatcher(Context c) {
-        if (watcherRun) return;
-        watcherRun = true;
-        final Context app = c.getApplicationContext();
-        Thread t = new Thread(() -> {
-            int attempts = 0;
-            long windowStart = System.currentTimeMillis();
-            while (watcherRun) {
-                try {
-                    Thread.sleep(60000);
-                } catch (InterruptedException e) {
-                    break;
-                }
-                try {
-                    if (conn(app) == null) continue;
-                    if (System.currentTimeMillis() - windowStart > 600000) {
-                        windowStart = System.currentTimeMillis();
-                        attempts = 0;
-                    }
-                    if (!running(app) && attempts < 6) {
-                        attempts++;
-                        startApp(app);
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-        }, "adb-watcher");
-        t.setDaemon(true);
-        t.start();
+    public static void startWatcher(Context c) {
+        try {
+            c.getSharedPreferences("ayar", Context.MODE_PRIVATE)
+                    .edit().putBoolean("adb_helper", true).apply();
+        } catch (Throwable ignored) {
+        }
+        AdbHelperService.start(c);
         // Erisilebilirlik ve pil muafiyeti (bir kez)
+        final Context app = c.getApplicationContext();
         new Thread(() -> {
             try {
                 enableAccessibility(app);
+                AdbClient cl = conn(app);
+                if (cl != null) cl.shell("dumpsys deviceidle whitelist +" + PKG, T);
             } catch (Throwable ignored) {
             }
-        }).start();
+        }, "adb-setup").start();
     }
 
     /** Tek tusla tum kurulum: ADB + erisilebilirlik + izleyici. */
     public static String setup(Context c) {
         AdbClient cl = conn(c);
         if (cl == null) {
-            return "ADB baglanti YOK (" + lastAdbStatus + ") | " + probeInfo()
-                    + " | TestTools: Wireless adb + USB debug acik olmali; "
-                    + "ilk baglantida aracta 'Her zaman izin ver'";
+            StringBuilder sb = new StringBuilder("ADB YOK: ");
+            sb.append(lastAdbStatus).append('\n');
+            if (!DeviceInfo.adbPortOpen()) {
+                sb.append("adbd 5555 kapali: TestTools > 'Wireless adb debug switch' ")
+                        .append("acilmali.\nTestTools sifresi IMEI'den uretilir ")
+                        .append("(electro.app.br/usb, IMEI son 6 hane).\n");
+            }
+            sb.append(probeInfo(c));
+            return sb.toString();
         }
         boolean acc = enableAccessibility(c);
         cl.shell("dumpsys deviceidle whitelist +" + PKG, T);
         startWatcher(c);
         String ver = cl.shellLine("getprop ro.build.version.sdk", T);
-        return "ADB=BAGLI (sdk=" + (ver == null ? "?" : ver) + ")"
+        return "ADB BAGLI " + cl.host() + ":" + cl.port()
+                + " sdk=" + (ver == null ? "?" : ver)
                 + " erisilebilirlik=" + (acc ? "ACIK" : "kapali")
                 + " izleyici=ACIK";
+    }
+
+    /** Cihazda dogrulama icin ayrintili tani ciktisi. */
+    public static String diag(Context c) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("probe: ").append(probeInfo(c)).append('\n');
+        AdbClient cl = conn(c);
+        if (cl == null) {
+            sb.append("baglanti: YOK -> ").append(lastAdbStatus);
+            return sb.toString();
+        }
+        sb.append("baglanti: ").append(cl.host()).append(':').append(cl.port()).append('\n');
+        sb.append("id: ").append(cl.shellLine("id", T)).append('\n');
+        sb.append("sdk: ").append(cl.shellLine("getprop ro.build.version.sdk", T)).append('\n');
+        sb.append("marka: ").append(cl.shellLine("getprop ro.product.brand", T))
+                .append(' ').append(cl.shellLine("getprop ro.product.model", T)).append('\n');
+        sb.append("erisilebilirlik: ").append(
+                cl.shellLine("settings get secure enabled_accessibility_services", T)).append('\n');
+        sb.append("ana surec: ").append(mainRunning(cl) ? "CALISIYOR" : "YOK").append('\n');
+        sb.append("surum: ").append(installedVersion(c));
+        return sb.toString();
     }
 
     private static void copy(File src, File dst) throws Exception {

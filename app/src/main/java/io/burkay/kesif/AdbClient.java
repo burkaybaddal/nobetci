@@ -1,6 +1,8 @@
 package io.burkay.kesif;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -10,10 +12,14 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 
 /**
- * Minimal ADB istemcisi (TCP 127.0.0.1:5555).
+ * Minimal ADB istemcisi (TCP, adbd'nin dinledigi IP:port).
  * Yoldas'in yardimcisiyla ayni islevi gorur: kurulum, ayar degistirme, uygulamayi
  * yeniden baslatma. Araçta "Wireless adb debug" acik + bir kez "Her zaman izin ver"
  * yeterlidir.
+ *
+ * NOT: Bilincli olarak "shell_v2"/"exec" feature'lari beyan edilmez; klasik
+ * "shell:" protokolu kullanilir. Uzun komutlar icin okuma zaman asimi her komutta
+ * ayarlanir (eskiden baglanti zaman asimina sabitliydi ve pm install kesiliyordu).
  */
 public final class AdbClient {
 
@@ -29,17 +35,31 @@ public final class AdbClient {
     private static final int AUTH_SIGNATURE = 2;
     private static final int AUTH_PUBKEY = 3;
 
+    private static final int A_VERSION = 0x01000001;
     private static final int MAXDATA = 256 * 1024;
-
+    private static final int DEFAULT_TIMEOUT = 30000;
+    private static final int PUSH_CHUNK = 32 * 1024;
     private Socket sock;
     private InputStream in;
     private OutputStream out;
     private String status = "kapali";
+    private String host = "";
+    private int port = 0;
     private int nextLocal = 1;
+    private int maxPayload = 4096;
     private boolean pubkeySent = false;
+    private boolean sigSent = false;
 
     public String status() {
         return status;
+    }
+
+    public String host() {
+        return host;
+    }
+
+    public int port() {
+        return port;
     }
 
     public boolean connected() {
@@ -60,15 +80,19 @@ public final class AdbClient {
     public synchronized boolean connect(AdbKey key, String host, int port, int timeoutMs) {
         close();
         pubkeySent = false;
+        sigSent = false;
+        this.host = host == null ? "" : host;
+        this.port = port;
         try {
             sock = new Socket();
-            sock.connect(new InetSocketAddress(host, port), timeoutMs);
+            sock.connect(new InetSocketAddress(this.host, port), timeoutMs);
+            sock.setTcpNoDelay(true);
             sock.setSoTimeout(timeoutMs);
             in = sock.getInputStream();
             out = sock.getOutputStream();
 
-            // Feature BEYAN ETME: klasik shell: protokolu kullaniyoruz.
-            send(A_CNXN, 0x01000001, MAXDATA, "host::\0".getBytes(StandardCharsets.UTF_8));
+            // Feature BEYAN ETME: klasik "shell:" protokolu kullaniyoruz.
+            send(A_CNXN, A_VERSION, MAXDATA, "host::\0".getBytes(StandardCharsets.UTF_8));
 
             while (true) {
                 Packet p = read();
@@ -79,6 +103,14 @@ public final class AdbClient {
                 }
                 if (p.cmd == A_CNXN) {
                     status = "bagli";
+                    // Cihazin bildirdigi max paket boyutunu asma (eski adbd 4096).
+                    if (p.arg1 > 0) maxPayload = Math.min(MAXDATA, p.arg1);
+                    // Uzun shell komutlari icin makul varsayilan; shell() kendi
+                    // zaman asimini komut basina ayarlar.
+                    try {
+                        sock.setSoTimeout(DEFAULT_TIMEOUT);
+                    } catch (Throwable ignored) {
+                    }
                     return true;
                 }
                 if (p.cmd == A_AUTH) {
@@ -88,15 +120,19 @@ public final class AdbClient {
                             close();
                             return false;
                         }
-                        byte[] sig = key.sign(p.data);
-                        if (sig != null && !pubkeySent) {
-                            send(A_AUTH, AUTH_SIGNATURE, 0, sig);
-                            continue;
+                        // 1) Once imzayi SADECE BIR KEZ dene (onceden onaylanmis anahtar).
+                        if (!sigSent) {
+                            sigSent = true;
+                            byte[] sig = key.sign(p.data);
+                            if (sig != null) {
+                                send(A_AUTH, AUTH_SIGNATURE, 0, sig);
+                                continue;
+                            }
                         }
-                        // Anahtar taninmadi -> public key gonder, kullanici onaylasin
+                        // 2) Imza taninmadi -> acik anahtari gonder, kullanici onaylasin.
                         if (!pubkeySent) {
-                            send(A_AUTH, AUTH_PUBKEY, 0, key.publicKeyPayload());
                             pubkeySent = true;
+                            send(A_AUTH, AUTH_PUBKEY, 0, key.publicKeyPayload());
                             status = "onay bekleniyor (aracta izin ver)";
                             try {
                                 sock.setSoTimeout(120000); // onay icin 2 dk bekle
@@ -104,7 +140,6 @@ public final class AdbClient {
                             }
                             continue;
                         }
-                        // pubkey gonderdik, hala token geliyorsa onay verilmedi
                         status = "onay verilmedi (aracta 'Her zaman izin ver')";
                         close();
                         return false;
@@ -131,33 +166,63 @@ public final class AdbClient {
         }
     }
 
+    /** Baglanti gercekten calisiyor mu (tek tur echo). */
+    public synchronized boolean ping() {
+        String r = shell("true", 4000);
+        return r != null && connected();
+    }
+
     /** "shell:<cmd>" calistirir ve ciktiyi dondurur. */
     public synchronized String shell(String command, int timeoutMs) {
         if (!connected()) return null;
-        int local = nextLocal++;
+        final int local = nextLocal++;
+        int savedTimeout = DEFAULT_TIMEOUT;
         try {
+            savedTimeout = sock.getSoTimeout();
+        } catch (Throwable ignored) {
+        }
+        try {
+            // Asil onemli duzeltme: okuma zaman asimi komut suresine gore.
+            try {
+                sock.setSoTimeout((int) Math.max(1000, Math.min((long) timeoutMs, (long) Integer.MAX_VALUE)));
+            } catch (Throwable ignored) {
+            }
             byte[] payload = ("shell:" + command + "\0").getBytes(StandardCharsets.UTF_8);
             send(A_OPEN, local, 0, payload);
 
             ByteArrayOutputStream acc = new ByteArrayOutputStream();
             long deadline = System.currentTimeMillis() + timeoutMs;
-            boolean closed = false;
-            while (!closed && System.currentTimeMillis() < deadline) {
+            int remote = -1;
+            while (System.currentTimeMillis() < deadline) {
                 Packet p = read();
                 if (p == null) break;
                 if (p.cmd == A_OKAY) {
-                    if (p.arg0 == local) continue;
+                    // Cihazdan gelen OKAY: arg0 = cihaz tarafi id, arg1 = bizim local id
+                    if (p.arg1 == local) {
+                        remote = p.arg0;
+                        continue;
+                    }
                 } else if (p.cmd == A_WRTE) {
-                    if (p.data != null) acc.write(p.data, 0, p.data.length);
-                    send(A_OKAY, local, p.arg1, null);
+                    if (p.arg1 == local) {
+                        if (p.data != null) acc.write(p.data, 0, p.data.length);
+                        send(A_OKAY, local, remote >= 0 ? remote : p.arg0, null);
+                        continue;
+                    }
                 } else if (p.cmd == A_CLSE) {
-                    closed = true;
+                    if (p.arg1 == local) break;
+                    continue;
                 }
+                // diger stream/paketleri yoksay
             }
             return new String(acc.toByteArray(), StandardCharsets.UTF_8);
         } catch (Throwable t) {
             status = "shell hata: " + t.getClass().getSimpleName();
             return null;
+        } finally {
+            try {
+                sock.setSoTimeout(savedTimeout);
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -170,18 +235,134 @@ public final class AdbClient {
         return nl >= 0 ? r.substring(0, nl).trim() : r;
     }
 
+    /**
+     * Dosyayi cihaza kopyalar.
+     *
+     * "exec:" servisi (adb exec-out/exec-in karsiligi) kullanilir; boylece
+     * terminal (PTY) donusumu olmadan ikili veri bozulmadan aktarilir.
+     * Hedef olarak shell uid'inin yazabildigi /data/local/tmp kullanilir.
+     *
+     * @return aktarim ve boyut dogrulamasi basariliysa true
+     */
+    public synchronized boolean push(File file, String remotePath, int timeoutMs) {
+        if (!connected() || file == null || !file.isFile() || remotePath == null || remotePath.isEmpty()) {
+            return false;
+        }
+        final int local = nextLocal++;
+        int savedTimeout = DEFAULT_TIMEOUT;
+        try {
+            savedTimeout = sock.getSoTimeout();
+        } catch (Throwable ignored) {
+        }
+        boolean ok = false;
+        FileInputStream fis = null;
+        try {
+            try {
+                sock.setSoTimeout((int) Math.max(2000, Math.min((long) timeoutMs, (long) Integer.MAX_VALUE)));
+            } catch (Throwable ignored) {
+            }
+            // Tek tirnakli guvenli yol; hedef adlarda bosluk olsa da calisir.
+            String cmd = "exec:sh -c \"cat > '" + remotePath.replace("'", "'\\''") + "'\"";
+            send(A_OPEN, local, 0, cmd.getBytes(StandardCharsets.UTF_8));
+
+            long deadline = System.currentTimeMillis() + timeoutMs;
+            int remote = waitRemote(local, deadline);
+            if (remote < 0) {
+                ok = false;
+                return false;
+            }
+
+            fis = new FileInputStream(file);
+            int chunkSize = Math.max(1024, Math.min(PUSH_CHUNK, maxPayload));
+            byte[] buf = new byte[chunkSize];
+            int n;
+            int chunks = 0;
+            while ((n = fis.read(buf)) > 0) {
+                if (System.currentTimeMillis() > deadline) {
+                    ok = false;
+                    return false;
+                }
+                byte[] chunk = new byte[n];
+                System.arraycopy(buf, 0, chunk, 0, n);
+                send(A_WRTE, local, remote, chunk);
+                // Her parcada beklemek yerine periyodik olarak akislari bosalt.
+                if (++chunks % 8 == 0) drain(local, remote);
+            }
+            // stdin'i kapat -> cat dosyayi bitirsin
+            send(A_CLSE, local, remote, null);
+            // Cikis paketlerini kisa sure bosalt
+            drain(local, remote);
+            ok = true;
+        } catch (Throwable t) {
+            status = "push hata: " + t.getClass().getSimpleName();
+            ok = false;
+        } finally {
+            if (fis != null) {
+                try {
+                    fis.close();
+                } catch (Throwable ignored) {
+                }
+            }
+            try {
+                sock.setSoTimeout(savedTimeout);
+            } catch (Throwable ignored) {
+            }
+        }
+        // Boyut dogrulama: shell tarafinda gercekten yazildi mi?
+        if (ok) {
+            String size = shellLine("stat -c %s '" + remotePath.replace("'", "'\\''") + "'", 8000);
+            long remoteSize = -1;
+            try {
+                if (size != null) remoteSize = Long.parseLong(size.trim());
+            } catch (Throwable ignored) {
+            }
+            ok = remoteSize == file.length();
+        }
+        return ok;
+    }
+
+    /** ACK/veri paketlerini kisa sure bosaltir. */
+    private void drain(int local, int remote) {
+        long until = System.currentTimeMillis() + 1200;
+        try {
+            int old = sock.getSoTimeout();
+            sock.setSoTimeout(150);
+            while (System.currentTimeMillis() < until) {
+                Packet p = read();
+                if (p == null) break;
+                if (p.cmd == A_WRTE && p.arg1 == local) {
+                    send(A_OKAY, local, p.arg0, null);
+                } else if (p.cmd == A_CLSE && p.arg1 == local) {
+                    break;
+                }
+            }
+            sock.setSoTimeout(old);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Servis acildiginda gelen OKAY'i bekler; cihaz tarafi id'yi dondurur. */
+    private int waitRemote(int local, long deadline) {
+        while (System.currentTimeMillis() < deadline) {
+            Packet p = read();
+            if (p == null) return -1;
+            if (p.cmd == A_OKAY && p.arg1 == local) return p.arg0;
+            if (p.cmd == A_CLSE && p.arg1 == local) return -1;
+        }
+        return -1;
+    }
+
     // ---------- protokol ----------
 
     private void send(int cmd, int arg0, int arg1, byte[] data) throws Exception {
         int len = data == null ? 0 : data.length;
-        int crc = 0;
-        if (data != null) for (byte b : data) crc += (b & 0xFF);
+        // Bu ADB surumunde checksum alani yok sayilir; 0 gondermek yeterli.
         ByteBuffer bb = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN);
         bb.putInt(cmd);
         bb.putInt(arg0);
         bb.putInt(arg1);
         bb.putInt(len);
-        bb.putInt(crc);
+        bb.putInt(0);
         bb.putInt(cmd ^ 0xFFFFFFFF);
         out.write(bb.array());
         if (len > 0) out.write(data);
@@ -193,38 +374,55 @@ public final class AdbClient {
         byte[] data;
     }
 
+    // Kismi okumalari kaybetmemek icin kalici tamponlar. Boylece kisa okuma
+    // zaman asimlari (or. drain) protokolu desenkronize etmez.
+    private final byte[] hdrBuf = new byte[24];
+    private int hdrFill = 0;
+    private byte[] payloadBuf;
+    private int payloadFill = 0;
+    private int pendingCmd, pendingArg0, pendingArg1;
+
     private Packet read() {
         try {
-            byte[] h = readFully(24);
-            if (h == null) return null;
-            ByteBuffer bb = ByteBuffer.wrap(h).order(ByteOrder.LITTLE_ENDIAN);
-            Packet p = new Packet();
-            p.cmd = bb.getInt();
-            p.arg0 = bb.getInt();
-            p.arg1 = bb.getInt();
-            int len = bb.getInt();
-            bb.getInt(); // crc
-            bb.getInt(); // magic
-            if (len > 0 && len <= MAXDATA) {
-                p.data = readFully(len);
-                if (p.data == null) return null;
+            if (payloadBuf == null) {
+                while (hdrFill < 24) {
+                    int r = in.read(hdrBuf, hdrFill, 24 - hdrFill);
+                    if (r < 0) return null;
+                    hdrFill += r;
+                }
+                ByteBuffer bb = ByteBuffer.wrap(hdrBuf, 0, 24).order(ByteOrder.LITTLE_ENDIAN);
+                pendingCmd = bb.getInt();
+                pendingArg0 = bb.getInt();
+                pendingArg1 = bb.getInt();
+                int len = bb.getInt();
+                bb.getInt(); // crc
+                bb.getInt(); // magic
+                hdrFill = 0;
+                if (len > 0) {
+                    if (len > MAXDATA) return null; // bozuk akis
+                    payloadBuf = new byte[len];
+                    payloadFill = 0;
+                } else {
+                    Packet p = new Packet();
+                    p.cmd = pendingCmd;
+                    p.arg0 = pendingArg0;
+                    p.arg1 = pendingArg1;
+                    return p;
+                }
             }
-            return p;
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
-    private byte[] readFully(int n) {
-        try {
-            byte[] b = new byte[n];
-            int off = 0;
-            while (off < n) {
-                int r = in.read(b, off, n - off);
+            while (payloadFill < payloadBuf.length) {
+                int r = in.read(payloadBuf, payloadFill, payloadBuf.length - payloadFill);
                 if (r < 0) return null;
-                off += r;
+                payloadFill += r;
             }
-            return b;
+            Packet p = new Packet();
+            p.cmd = pendingCmd;
+            p.arg0 = pendingArg0;
+            p.arg1 = pendingArg1;
+            p.data = payloadBuf;
+            payloadBuf = null;
+            payloadFill = 0;
+            return p;
         } catch (Throwable t) {
             return null;
         }
@@ -238,5 +436,8 @@ public final class AdbClient {
         sock = null;
         in = null;
         out = null;
+        hdrFill = 0;
+        payloadBuf = null;
+        payloadFill = 0;
     }
 }
