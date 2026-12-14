@@ -56,8 +56,8 @@ Write-Host "Baglaniyor: $Car"
 & $adb -s $Car shell getprop ro.product.model
 
 if ($Uninstall) {
-    Write-Host "Eski surum kaldiriliyor (ayarlar silinir)..."
-    & $adb -s $Car uninstall io.burkay.kesif
+    Write-Host "Eski surum kaldiriliyor (-k: ayarlar/veri korunur)..."
+    & $adb -s $Car uninstall -k io.burkay.kesif
 }
 
 # 4) Kur

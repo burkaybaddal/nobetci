@@ -679,9 +679,13 @@ Hazır APK: `dist/nobetci-1.0.900.apk` (bu commit ile üretildi, yukarıdaki
 anahtarla imzalı).
 
 > **İlk kurulum notu:** Araçtaki eski APK **bilinmeyen bir anahtarla** imzalı
-> olduğu için üstüne kurulamaz. Bir kez kaldırmak gerekir:
-> `adb uninstall io.burkay.kesif` (veya `install_adb.ps1 -Uninstall`).
-> Bu, uygulama ayarlarını siler; sonrasındaki güncellemeler sorunsuz üstüne kurulur.
+> olduğu için üstüne kurulamaz. Bir kez kaldırmak gerekir. **Ayarlar korunur** —
+> `adb uninstall -k` veriyi silmez:
+> ```powershell
+> .\tools\install_adb.ps1 -Uninstall
+> ```
+> (elle: `adb uninstall -k io.burkay.kesif` → `adb install -r -t nobetci.apk`.)
+> Sonrasındaki güncellemeler sorunsuz üstüne kurulur.
 
 ### 18.1 Bu makinede derleme (özet)
 
