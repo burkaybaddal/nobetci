@@ -2,7 +2,12 @@ plugins {
     id 'com.android.application'
 }
 
-def appVc = 1
+// Surum kodu: her derlemede ARTAN olmali (pm install -r eski surumu reddeder).
+// CI'da github.run_number kucuk kaliyor (34, 35...) ve yerel derleme 901 gibi
+// buyuk bir kod uretince sonraki CI derlemeleri "downgrade" olup kurulamiyordu.
+// Cozum: 2020-01-01'den beri gecen DAKIKA (hem CI hem yerel icin ayni, hep artar).
+def epochMinutes = ((System.currentTimeMillis().intdiv(60000L) - 26298000L) as int)
+def appVc = epochMinutes
 try {
     def p = project.findProperty('appVersionCode')
     if (p != null) appVc = Integer.parseInt(p.toString().trim())

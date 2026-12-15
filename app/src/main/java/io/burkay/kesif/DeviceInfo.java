@@ -31,7 +31,8 @@ public final class DeviceInfo {
         }
         // 2) Sistem ozellikleri
         for (String k : new String[]{"gsm.sim.imei", "persist.radio.imei", "gsm.imei",
-                "ril.gsm.imei", "ro.ril.oem.imei"}) {
+                "ril.gsm.imei", "ro.ril.oem.imei", "persist.vendor.radio.imei",
+                "ro.vendor.ril.oem.imei", "ro.ril.oem.imei1", "ril.gsm.imei1"}) {
             String v = prop(k);
             if (v != null && v.length() >= 8) return v;
         }
@@ -65,16 +66,34 @@ public final class DeviceInfo {
         }
     }
 
-    /** adbd 5555'te dinliyor mu (kisa TCP denemesi). */
-    public static boolean adbPortOpen() {
-        for (String host : new String[]{"127.0.0.1", "192.168.10.10"}) {
+    /**
+     * adbd 5555'te dinliyor mu (kisa TCP denemesi).
+     *
+     * Onemli duzeltme: eskiden yalniz 127.0.0.1 ve 192.168.10.10 deneniyordu.
+     * Bu araçta adbd yalniz Wi-Fi arayuzunde (or. 10.113.198.103) dinliyor; bu
+     * yuzden "adbd 5555: kapali" yaziyordu. Artik gercek yerel IP'ler de denenir.
+     */
+    public static boolean adbPortOpen(Context c) {
+        for (String host : adbHosts(c)) {
             try (java.net.Socket s = new java.net.Socket()) {
-                s.connect(new java.net.InetSocketAddress(host, 5555), 800);
+                s.connect(new java.net.InetSocketAddress(host, 5555), 700);
                 return true;
             } catch (Throwable ignored) {
             }
         }
         return false;
+    }
+
+    /** adbd'nin dinleyebilecegi adresler: gercek yerel IP'ler + loopback. */
+    private static java.util.List<String> adbHosts(Context c) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        String wifi = AdbHelper.wifiAddress(c);
+        if (wifi != null) out.add(wifi);
+        for (String ip : AdbHelper.localAddresses()) {
+            if (!out.contains(ip)) out.add(ip);
+        }
+        if (!out.contains("127.0.0.1")) out.add("127.0.0.1");
+        return out;
     }
 
     /** Ekranda gosterilecek ozet. */
@@ -85,6 +104,9 @@ public final class DeviceInfo {
         if (imei != null && imei.length() >= 6) {
             sb.append("IMEI son 6 hane: ")
                     .append(imei.substring(imei.length() - 6)).append('\n');
+        } else {
+            sb.append("IMEI icin: Ayarlar > Sistem > Hakkinda ")
+                    .append("(Android 10 IMEI'yi uygulamaya vermez)\n");
         }
         String cc = countryCode();
         sb.append("Ulke kodu: ").append(cc == null ? "okunamadi" : cc).append('\n');
@@ -94,7 +116,12 @@ public final class DeviceInfo {
                 .append(" (sdk ").append(Build.VERSION.SDK_INT).append(")\n");
         sb.append("Model: ").append(Build.MANUFACTURER).append(' ')
                 .append(Build.MODEL).append('\n');
-        sb.append("adbd 5555: ").append(adbPortOpen() ? "DINLIYOR" : "kapali").append('\n');
+        sb.append("adbd 5555: ").append(adbPortOpen(c) ? "DINLIYOR" : "kapali").append('\n');
+        sb.append("ADB kimlik dogrulama: ")
+                .append("secure=").append(String.valueOf(prop("ro.adb.secure")))
+                .append("  debuggable=").append(String.valueOf(prop("ro.debuggable")))
+                .append('\n');
+        sb.append("Son ADB durumu: ").append(AdbHelper.lastStatus()).append('\n');
         sb.append("BYD TestTools paketi: ")
                 .append(BydDevTools.hasBydDevTools(c) ? "var" : "yok");
         return sb.toString();

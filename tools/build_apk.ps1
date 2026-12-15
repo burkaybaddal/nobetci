@@ -6,13 +6,13 @@
 #
 # Kullanım:
 #   $env:ANDROID_SDK = "C:\Android\Sdk"
-#   .\tools\build_apk.ps1                      # varsayılan sürüm kodu 900
-#   .\tools\build_apk.ps1 -VersionCode 901
+#   .\tools\build_apk.ps1                      # sürüm kodu = 2020'den beri geçen dakika
+#   .\tools\build_apk.ps1 -VersionCode 4000000
 #
 # Çıktı: dist/nobetci-<sürüm>.apk  (keystore/nobetci.jks ile imzalı)
 
 param(
-    [int]$VersionCode = 900,
+    [int]$VersionCode = 0,
     [string]$VersionName = "",
     [string]$AndroidSdk = $env:ANDROID_SDK
 )
@@ -21,6 +21,10 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
+if ($VersionCode -le 0) {
+    # 2020-01-01'den beri gecen dakika: her derlemede artar (gradle ile ayni formul).
+    $VersionCode = [int]([math]::Floor(([DateTime]::UtcNow - [DateTime]::new(2020, 1, 1)).TotalMinutes))
+}
 if ([string]::IsNullOrWhiteSpace($VersionName)) { $VersionName = "1.0.$VersionCode" }
 
 if ([string]::IsNullOrWhiteSpace($AndroidSdk)) {

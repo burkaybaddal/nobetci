@@ -1,7 +1,9 @@
 # Araçtaki Nöbetçi'yi bu bilgisayardan ADB ile günceller.
 #
 # Ön koşul (araçta, bir kez): TestTools > "Wireless adb debug switch" AÇIK.
-# Bilgisayar aracın Wi-Fi ağına bağlı olmalı (head unit: 192.168.10.10).
+# Bilgisayar aracın Wi-Fi ağına bağlı olmalı. Aracın IP'sini TAHMİN ETMEYİN:
+# uygulamada "ADB yardimci > Tum adresleri test et" ekranındaki BAGLANDI satırına bakın.
+# (Dolphin'de 192.168.10.10; Seal U/ATTO'da ölçülen: 10.113.198.103.)
 #
 # Kullanım:
 #   .\tools\install_adb.ps1

@@ -69,10 +69,10 @@ public final class AdbHelper {
     static java.util.List<String> hosts(Context c) {
         java.util.List<String> hosts = new java.util.ArrayList<>();
         // 1) Aracin gercek Wi-Fi IP'si (adbd burada dinler; 192.168.10.10)
-        String wifi = c == null ? null : wifiIp(c);
+        String wifi = c == null ? null : wifiAddress(c);
         if (wifi != null) hosts.add(wifi);
         // 2) Tum yerel IPv4'ler
-        for (String ip : localIps()) if (!hosts.contains(ip)) hosts.add(ip);
+        for (String ip : localAddresses()) if (!hosts.contains(ip)) hosts.add(ip);
         // 3) Loopback (bazi surumlerde burada da dinler)
         if (!hosts.contains("127.0.0.1")) hosts.add("127.0.0.1");
         // 4) Bilinen arac IP'si (wlan0'a atanmamis olsa da dene)
@@ -100,10 +100,10 @@ public final class AdbHelper {
         StringBuilder sb = new StringBuilder();
         AdbKey key = AdbKey.get(c);
         if (key == null) return "RSA anahtari uretilemedi";
-        sb.append("wifi=").append(wifiIp(c)).append("  sdk=")
+        sb.append("wifi=").append(wifiAddress(c)).append("  sdk=")
                 .append(android.os.Build.VERSION.SDK_INT).append('\n');
         sb.append("adbd 5555: ")
-                .append(DeviceInfo.adbPortOpen() ? "DINLIYOR" : "kapali").append("\n\n");
+                .append(DeviceInfo.adbPortOpen(c) ? "DINLIYOR" : "kapali").append("\n\n");
         int open = 0;
         for (String host : hosts(c)) {
             for (int p : ports()) {
@@ -147,8 +147,8 @@ public final class AdbHelper {
         return lastAdbStatus;
     }
 
-    /** Wi-Fi IP'si (WifiManager). */
-    private static String wifiIp(Context c) {
+    /** Wi-Fi IP adresi (WifiManager). Paket ici: DeviceInfo da kullanir. */
+    static String wifiAddress(Context c) {
         try {
             android.net.wifi.WifiManager wm =
                     (android.net.wifi.WifiManager) c.getApplicationContext()
@@ -164,7 +164,7 @@ public final class AdbHelper {
     }
 
     /** Cihazin tum yerel IPv4 adresleri (wlan0 vb.). */
-    private static java.util.List<String> localIps() {
+    static java.util.List<String> localAddresses() {
         java.util.List<String> out = new java.util.ArrayList<>();
         try {
             java.util.Enumeration<java.net.NetworkInterface> en =
@@ -193,10 +193,10 @@ public final class AdbHelper {
 
     public static String probeInfo(Context c) {
         StringBuilder sb = new StringBuilder();
-        String wifi = c == null ? null : wifiIp(c);
+        String wifi = c == null ? null : wifiAddress(c);
         if (wifi != null) sb.append("wifi=").append(wifi).append(' ');
         sb.append("IP'ler: ");
-        java.util.List<String> ips = localIps();
+        java.util.List<String> ips = localAddresses();
         if (ips.isEmpty()) sb.append("(yok) ");
         for (String h : ips) sb.append(h).append(' ');
         sb.append("| portlar: ");
@@ -376,10 +376,14 @@ public final class AdbHelper {
         if (cl == null) {
             StringBuilder sb = new StringBuilder("ADB YOK: ");
             sb.append(lastAdbStatus).append('\n');
-            if (!DeviceInfo.adbPortOpen()) {
+            if (!DeviceInfo.adbPortOpen(c)) {
                 sb.append("adbd 5555 kapali: TestTools > 'Wireless adb debug switch' ")
                         .append("acilmali.\nTestTools sifresi IMEI'den uretilir ")
                         .append("(electro.app.br/usb, IMEI son 6 hane).\n");
+            } else {
+                sb.append("adbd 5555 DINLIYOR (TCP acik) ama el sikisma tamamlanmadi.\n")
+                        .append("Araçta 'Hata ayiklamaya izin verilsin mi?' penceresinde ")
+                        .append("'Her zaman izin ver' secilmeli.\n");
             }
             sb.append(probeInfo(c));
             return sb.toString();
