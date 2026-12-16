@@ -44,6 +44,14 @@ public class SentinelService extends Service {
     private static volatile String fotoIstek = null;
     private android.content.BroadcastReceiver cmdRx;
 
+    /** Ekran kapaninca oto baslatildi (KeepAliveService); ekran acilinca durur. */
+    public static volatile boolean autoStartedByScreen = false;
+    /** 12V aku esikleri: altinda park duraklar, duzelince watchdog devam ettirir. */
+    public static final double AKU_LOW_V = 11.8;
+    public static final double AKU_RESUME_V = 12.3;
+    private volatile long liveUntilMs = 0;
+    private volatile String liveCam = null;
+
     /** Telefondan anlik foto istegi (kanal adi: Arka/Sol/Sag/On). */
     public static void requestFoto(String cam) {
         fotoIstek = cam == null ? "On" : cam;
@@ -83,6 +91,10 @@ public class SentinelService extends Service {
                     requestFoto(i.getStringExtra("cam"));
                 } else if (ControlLoop.CMD_REC.equals(i.getAction())) {
                     requestFoto("On"); // park modunda rec = anlik foto+video yerine foto
+                } else if (ControlLoop.CMD_LIVE.equals(i.getAction())) {
+                    liveCam = i.getStringExtra("cam");
+                    int sec = i.getIntExtra("sec", 30);
+                    liveUntilMs = System.currentTimeMillis() + sec * 1000L;
                 }
             }
         };
@@ -90,6 +102,7 @@ public class SentinelService extends Service {
             android.content.IntentFilter f = new android.content.IntentFilter();
             f.addAction(ControlLoop.CMD_FOTO);
             f.addAction(ControlLoop.CMD_REC);
+            f.addAction(ControlLoop.CMD_LIVE);
             if (Build.VERSION.SDK_INT >= 33) {
                 registerReceiver(cmdRx, f, Context.RECEIVER_NOT_EXPORTED);
             } else {
@@ -133,6 +146,22 @@ public class SentinelService extends Service {
         String[] cams = {"Arka", "Sol", "Sag", "On"}; // avm kanal 1..4
         while (running) {
             try {
+                // 12V aku korumasi: voltaj kritikse akuyu korumak icin kaydi duraklat.
+                // Ayarlardan kapatilabilir (aku_guard); kapatilmissa bekleme durumu temizlenir.
+                SharedPreferences pr = getSharedPreferences("ayar", Context.MODE_PRIVATE);
+                if (pr.getBoolean("aku_guard", true)) {
+                    double aku = Vehicle.auxVolt(this);
+                    if (aku > 0 && aku < AKU_LOW_V) {
+                        log("aku dusuk: " + String.format(Locale.US, "%.1fV", aku) + " -> park duraklatildi");
+                        pr.edit().putBoolean("aku_low", true).apply();
+                        warnAku(aku);
+                        running = false;
+                        stopSelf();
+                        return;
+                    }
+                } else if (pr.getBoolean("aku_low", false)) {
+                    pr.edit().putBoolean("aku_low", false).apply();
+                }
                 boolean awake = Mcu.ensureAwake(this);
                 boolean open = Cam.ensureOpen();
                 log("tur: awake=" + awake + " avmAcik=" + open + " mcu=" + Mcu.read(this)
@@ -209,6 +238,8 @@ public class SentinelService extends Service {
                 int motionIdx = 0;
                 long lastMotionMs = 0;
                 long lastMcuMs = System.currentTimeMillis();
+                int liveIdx = 0;
+                long lastLiveMs = 0;
                 while (running && (System.currentTimeMillis() - segStart) < SEG_MS) {
                     try {
                         long nowMs = System.currentTimeMillis();
@@ -275,6 +306,31 @@ public class SentinelService extends Service {
                                 }
                             }
                         }
+                        // Canli akis (telefondan 'live' komutu): 3 sn'de bir kare gonder
+                        if (liveUntilMs > 0 && nowMs < liveUntilMs && nowMs - lastLiveMs > 3000) {
+                            lastLiveMs = nowMs;
+                            int lch = -1;
+                            if (liveCam != null && !"all".equals(liveCam)) {
+                                for (int i = 0; i < cams.length; i++) if (cams[i].equals(liveCam)) lch = i;
+                            }
+                            if (lch < 0 || recs[lch] == null) {
+                                for (int k = 0; k < cams.length; k++) {
+                                    liveIdx = (liveIdx + 1) % cams.length;
+                                    if (recs[liveIdx] != null) {
+                                        lch = liveIdx;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (lch >= 0 && recs[lch] != null) {
+                                File lj = new File(dir, "tmp_live.jpg");
+                                if (recs[lch].snapshot(lj, 2000)) {
+                                    pushPhoto(lj, cams[lch] + " canli", cams[lch], "canli akis", false, 3);
+                                    lj.delete();
+                                }
+                            }
+                        }
+                        if (liveUntilMs > 0 && nowMs >= liveUntilMs) liveUntilMs = 0;
                         Thread.sleep(400);
                     } catch (InterruptedException e) {
                         break;
@@ -335,11 +391,13 @@ public class SentinelService extends Service {
             return;
         }
 
-        double d = diff(prev, tiny);
+        double d = Motion.diffZoned(prev, tiny, Motion.zoneMask(this));
         long now = System.currentTimeMillis();
-        double th = motionThreshold();
+        double nf = Motion.nightOn(this) ? Motion.nightFactor(Motion.meanLuma(tiny)) : 1.0;
+        double th = motionThreshold() * nf;
         String reason = "skor=" + String.format(Locale.US, "%.3f", d)
-                + "/esik=" + String.format(Locale.US, "%.3f", th);
+                + "/esik=" + String.format(Locale.US, "%.3f", th)
+                + (nf > 1.05 ? " gece" : "");
         log("hareket " + cam + " " + reason);
         if (d > th && now - lastPushMs > 60000) {
             lastPushMs = now;
@@ -351,32 +409,16 @@ public class SentinelService extends Service {
         }
     }
 
-    private static double diff(Bitmap a, Bitmap b) {
-        if (a == null || b == null) return 0;
-        if (a.getWidth() != b.getWidth() || a.getHeight() != b.getHeight()) return 1;
-        int w = a.getWidth();
-        int h = a.getHeight();
-        long sum = 0;
-        int count = 0;
-        for (int y = 0; y < h; y += 2) {
-            for (int x = 0; x < w; x += 2) {
-                int p1 = a.getPixel(x, y);
-                int p2 = b.getPixel(x, y);
-                sum += Math.abs(((p1 >> 16) & 0xFF) - ((p2 >> 16) & 0xFF));
-                sum += Math.abs(((p1 >> 8) & 0xFF) - ((p2 >> 8) & 0xFF));
-                sum += Math.abs((p1 & 0xFF) - (p2 & 0xFF));
-                count += 3;
-            }
-        }
-        return count == 0 ? 0 : (sum / (double) count) / 255.0;
+    private void pushPhoto(File jpg, String cam, String reason) {
+        pushPhoto(jpg, cam + " hareket", cam, reason, false, 4);
     }
 
-    private void pushPhoto(File jpg, String cam, String reason) {
-        pushPhoto(jpg, cam, reason, false);
+    private void pushPhoto(File jpg, String cam, String reason, boolean retry) {
+        pushPhoto(jpg, cam + " hareket", cam, reason, retry, 4);
     }
 
     /** retry=true ise ag hatasinda 5 sn bekle + 1 kez daha dene (arac Wi-Fi'i gec acilir). */
-    private void pushPhoto(File jpg, String cam, String reason, boolean retry) {
+    private void pushPhoto(File jpg, String title, String cam, String reason, boolean retry, int prio) {
         SharedPreferences p = getSharedPreferences("ayar", Context.MODE_PRIVATE);
         String topic = p.getString("ntfy_topic", "");
         if (topic == null || topic.trim().isEmpty()) return;
@@ -394,12 +436,32 @@ public class SentinelService extends Service {
             try {
                 Ntfy n = new Ntfy(server, topic);
                 String when = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
-                String r = n.sendPhoto(jpg, cam + " hareket", cam + " | " + reason + " | " + when, 4);
+                String r = n.sendPhoto(jpg, title, cam + " | " + reason + " | " + when, prio);
                 log("ntfy " + cam + ": " + r);
                 if (r != null && r.startsWith("ok")) return;
             } catch (Throwable t) {
                 log("ntfy hata: " + t);
             }
+        }
+    }
+
+    /** Aku koruma uyarisi: telefona mesaj gonder (yerel bildirim park kanalinda zaten gorunur). */
+    private void warnAku(double v) {
+        try {
+            SharedPreferences p = getSharedPreferences("ayar", Context.MODE_PRIVATE);
+            String topic = p.getString("ntfy_topic", "");
+            if (topic == null || topic.trim().isEmpty()) return;
+            String server = p.getString("ntfy_server", "https://ntfy.sh");
+            final String msg = "12V aku " + String.format(Locale.US, "%.1fV", v)
+                    + " (esik " + AKU_LOW_V + "V). Park kaydi duraklatildi; akuyu korumak icin."
+                    + " Voltaj " + AKU_RESUME_V + "V ustune cikinca otomatik devam eder.";
+            new Thread(() -> {
+                try {
+                    Ntfy.sendRaw(server, topic, "AKU KORUMA", msg);
+                } catch (Throwable ignored) {
+                }
+            }).start();
+        } catch (Throwable ignored) {
         }
     }
 

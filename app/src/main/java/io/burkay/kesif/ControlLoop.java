@@ -15,6 +15,7 @@ public final class ControlLoop {
 
     public static final String CMD_FOTO = "io.burkay.kesif.CMD_FOTO";
     public static final String CMD_REC = "io.burkay.kesif.CMD_REC";
+    public static final String CMD_LIVE = "io.burkay.kesif.CMD_LIVE";
 
     private static volatile boolean started = false;
     private static volatile long lastCmdId = 0;
@@ -153,6 +154,17 @@ public final class ControlLoop {
             if (sec < 5) sec = 5;
             if (sec > 120) sec = 120;
             Intent i = new Intent(CMD_REC);
+            i.setPackage(c.getPackageName());
+            i.putExtra("cam", cam);
+            i.putExtra("sec", sec);
+            c.sendBroadcast(i);
+        } else if ("live".equals(cmd)) {
+            // Canli akis: sec suresince ~3 sn'de bir kare (nobet aktifken)
+            String cam = cj.optString("cam", "all");
+            int sec = cj.optInt("sec", 30);
+            if (sec < 10) sec = 10;
+            if (sec > 120) sec = 120;
+            Intent i = new Intent(CMD_LIVE);
             i.setPackage(c.getPackageName());
             i.putExtra("cam", cam);
             i.putExtra("sec", sec);

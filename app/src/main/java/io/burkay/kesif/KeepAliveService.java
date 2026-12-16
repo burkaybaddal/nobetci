@@ -7,9 +7,12 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
@@ -19,7 +22,12 @@ public class KeepAliveService extends Service {
 
     public static final String CHAN = "keep";
     private static final int JOB_ID = 4721;
+    /** Ekran kapandiktan sonra oto parkin baslamasi icin bekleme (kisa kapanmalar icin). */
+    private static final long AUTO_PARK_DELAY_MS = 90_000L;
     private PowerManager.WakeLock lock;
+    private android.os.Handler h;
+    private Runnable pendingAutoPark;
+    private BroadcastReceiver screenRx;
 
     public static void start(Context c) {
         try {
@@ -44,6 +52,55 @@ public class KeepAliveService extends Service {
         WatchdogReceiver.schedule(this);
         // Telefonla iletisimi burada baslat: Activity kapansa da surer
         ControlLoop.start(this);
+        registerScreenWatcher();
+    }
+
+    /**
+     * Oto park: arac kapaninca head unit ekrani da kapanir. Ekran kapali kalirsa
+     * (90 sn) park nobetini otomatik baslatir; ekran acilinca (arac acildi)
+     * kendiliginden baslattigi nobeti durdurur. Kullanici kendi actigi nobete dokunmaz.
+     */
+    private void registerScreenWatcher() {
+        try {
+            h = new android.os.Handler();
+            screenRx = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context c, Intent i) {
+                    SharedPreferences p = c.getSharedPreferences("ayar", Context.MODE_PRIVATE);
+                    if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) {
+                        if (p.getBoolean("auto_park", false)
+                                && !p.getBoolean(SentinelService.PREF_AUTO, false)) {
+                            if (pendingAutoPark != null) h.removeCallbacks(pendingAutoPark);
+                            pendingAutoPark = () -> {
+                                SharedPreferences pp = getSharedPreferences("ayar", Context.MODE_PRIVATE);
+                                if (pp.getBoolean("auto_park", false)
+                                        && !pp.getBoolean(SentinelService.PREF_AUTO, false)) {
+                                    SentinelService.autoStartedByScreen = true;
+                                    SentinelService.start(KeepAliveService.this);
+                                }
+                            };
+                            h.postDelayed(pendingAutoPark, AUTO_PARK_DELAY_MS);
+                        }
+                    } else if (Intent.ACTION_SCREEN_ON.equals(i.getAction())) {
+                        if (pendingAutoPark != null) {
+                            h.removeCallbacks(pendingAutoPark);
+                            pendingAutoPark = null;
+                        }
+                        if (SentinelService.autoStartedByScreen
+                                && p.getBoolean(SentinelService.PREF_AUTO, false)) {
+                            SentinelService.autoStartedByScreen = false;
+                            p.edit().putBoolean(SentinelService.PREF_AUTO, false).apply();
+                            SentinelService.stop(KeepAliveService.this);
+                            ControlLoop.sendStatus();
+                        }
+                    }
+                }
+            };
+            IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+            f.addAction(Intent.ACTION_SCREEN_ON);
+            registerReceiver(screenRx, f);
+        } catch (Throwable ignored) {
+        }
     }
 
     private void scheduleRestartJob() {
@@ -107,6 +164,14 @@ public class KeepAliveService extends Service {
 
     @Override
     public void onDestroy() {
+        try {
+            if (screenRx != null) unregisterReceiver(screenRx);
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (h != null && pendingAutoPark != null) h.removeCallbacks(pendingAutoPark);
+        } catch (Throwable ignored) {
+        }
         try {
             if (lock != null && lock.isHeld()) lock.release();
         } catch (Throwable ignored) {
