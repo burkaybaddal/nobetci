@@ -76,8 +76,16 @@ public class MainActivity extends Activity {
     private Button storageBtn;
     private Button parkBtn;
     private Button autoParkBtn;
+    private Button akuBtn;
+    private Button nightBtn;
     private Button diskBtn;
     private Button korumaBtn;
+    private Button tabNobet;
+    private Button tabPark;
+    private Button tabAyar;
+    private LinearLayout colNobet;
+    private LinearLayout colPark;
+    private LinearLayout colAyar;
     private SeekBar sensBar;
     private EditText topicEdit;
     private EditText serverEdit;
@@ -220,8 +228,12 @@ public class MainActivity extends Activity {
     }
 
     private void loadNtfy() {
-        ntfy = new Ntfy(prefs.getString("ntfy_server", "https://ntfy.sh"),
-                prefs.getString("ntfy_topic", ""));
+        String srv = prefs.getString("ntfy_server", "");
+        String tp = prefs.getString("ntfy_topic", "");
+        if (srv.trim().isEmpty()) srv = Ntfy.DEFAULT_SERVER;
+        if (tp.trim().isEmpty()) tp = Ntfy.DEFAULT_TOPIC;
+        prefs.edit().putString("ntfy_server", srv).putString("ntfy_topic", tp).apply();
+        ntfy = new Ntfy(srv, tp);
     }
 
     private void startKeepAlive() {
@@ -425,7 +437,8 @@ public class MainActivity extends Activity {
     }
 
     private String ntfyTopic() {
-        return prefs.getString("ntfy_topic", "");
+        String t = prefs.getString("ntfy_topic", "");
+        return t.trim().isEmpty() ? Ntfy.DEFAULT_TOPIC : t;
     }
 
     /** ControlLoop'tan gelen foto/rec komutlarini (uygulama gorunurklen) isler. */
@@ -634,68 +647,162 @@ public class MainActivity extends Activity {
 
     private void buildUi() {
         LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.HORIZONTAL);
+        root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Ui.BG);
         root.setPadding(Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10));
 
-        // ================= SOL KOLON: kontroller =================
-        LinearLayout left = new LinearLayout(this);
-        left.setOrientation(LinearLayout.VERTICAL);
+        // ================= UST BAR: baslik + sekmeler =================
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(android.view.Gravity.CENTER_VERTICAL);
 
-        TextView title = Ui.text(this, "NOBETCI", 20f, Ui.TEXT, true);
+        LinearLayout titleBox = new LinearLayout(this);
+        titleBox.setOrientation(LinearLayout.VERTICAL);
+        TextView title = Ui.text(this, "NOBETCI", 17f, Ui.TEXT, true);
         title.setTypeface(android.graphics.Typeface.create("sans-serif-black", android.graphics.Typeface.NORMAL));
-        left.addView(title);
-        TextView subtitle = Ui.text(this, "BYD Seal U DM-i - AVM nobeti", 10f, Ui.MUTED, false);
-        left.addView(subtitle, margin(0, 2, 0, 12));
+        titleBox.addView(title);
+        TextView subtitle = Ui.text(this, "BYD Seal U DM-i", 8.5f, Ui.MUTED, false);
+        titleBox.addView(subtitle, margin(0, 1, 0, 0));
+        topBar.addView(titleBox, margin(0, 0, 12, 0));
 
-        // Ana anahtar: Nobetci
+        tabNobet = Ui.button(this, "NOBET", 12f);
+        tabPark = Ui.button(this, "PARK", 12f);
+        tabAyar = Ui.button(this, "AYARLAR", 12f);
+        tabNobet.setPadding(Ui.dp(this, 8), Ui.dp(this, 11), Ui.dp(this, 8), Ui.dp(this, 11));
+        tabPark.setPadding(Ui.dp(this, 8), Ui.dp(this, 11), Ui.dp(this, 8), Ui.dp(this, 11));
+        tabAyar.setPadding(Ui.dp(this, 8), Ui.dp(this, 11), Ui.dp(this, 8), Ui.dp(this, 11));
+        LinearLayout.LayoutParams lpN = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        topBar.addView(tabNobet, lpN);
+        LinearLayout.LayoutParams lpP = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lpP.leftMargin = Ui.dp(this, 6);
+        topBar.addView(tabPark, lpP);
+        LinearLayout.LayoutParams lpA = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lpA.leftMargin = Ui.dp(this, 6);
+        topBar.addView(tabAyar, lpA);
+        root.addView(topBar, block(0, 0, 0, 8));
+
+        // ================= GOVDE: sol sekmeli kolon + sag panel =================
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.HORIZONTAL);
+
+        FrameLayout left = new FrameLayout(this);
+        colNobet = new LinearLayout(this);
+        colNobet.setOrientation(LinearLayout.VERTICAL);
+        colPark = new LinearLayout(this);
+        colPark.setOrientation(LinearLayout.VERTICAL);
+        colAyar = new LinearLayout(this);
+        colAyar.setOrientation(LinearLayout.VERTICAL);
+        left.addView(colNobet, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        left.addView(colPark, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        left.addView(colAyar, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // ===== SEKME: NOBET (ekranli nobetci modu) =====
+        sectionLabel(colNobet, "NOBETCI MODU");
         sentryBtn = Ui.button(this, "", 15f);
         sentryBtn.setPadding(Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14));
         setSentryBtnLook();
-        left.addView(sentryBtn, block(0, 0, 0, 6));
+        colNobet.addView(sentryBtn, block(0, 0, 0, 6));
 
+        Button start = Ui.button(this, "Baslat", 13f);
+        Button stop = Ui.button(this, "Durdur", 13f);
+        colNobet.addView(pair(start, stop), block(0, 0, 0, 6));
+
+        Button videoBtn = Ui.button(this, "Video 10sn", 12f);
+        colNobet.addView(videoBtn, block(0, 0, 0, 6));
+
+        sectionLabel(colNobet, "HASSASIYET");
+        sensBar = new SeekBar(this);
+        sensBar.setMax(100);
+        sensBar.setProgress(prefs.getInt("sens", 25));
+        sensBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (fromUser) prefs.edit().putInt("sens", progress).apply();
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+            }
+        });
+        try {
+            sensBar.getProgressDrawable().setColorFilter(
+                    Ui.ACCENT, android.graphics.PorterDuff.Mode.SRC_IN);
+            sensBar.getThumb().setColorFilter(
+                    Ui.ACCENT, android.graphics.PorterDuff.Mode.SRC_IN);
+        } catch (Throwable ignored) {
+        }
+        LinearLayout sensRow = new LinearLayout(this);
+        sensRow.setOrientation(LinearLayout.HORIZONTAL);
+        sensRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        sensRow.addView(sensBar, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button zoneBtn = Ui.button(this, "Bolge", 11f);
+        sensRow.addView(zoneBtn, margin(8, 0, 0, 0));
+        colNobet.addView(sensRow, block(0, 0, 0, 6));
+        View fillerN = new View(this);
+        colNobet.addView(fillerN, new LinearLayout.LayoutParams(1, 0, 1f));
+
+        // ===== SEKME: PARK (arac kapaliyken surekli kayit) =====
+        sectionLabel(colPark, "PARK NOBETI");
         parkBtn = Ui.button(this, "", 13f);
         parkBtn.setPadding(Ui.dp(this, 10), Ui.dp(this, 11), Ui.dp(this, 10), Ui.dp(this, 11));
         setParkBtnLook();
-        left.addView(parkBtn, block(0, 0, 0, 6));
+        colPark.addView(parkBtn, block(0, 0, 0, 6));
 
-        // Oto park (ekran kapaninca kendiliginden baslar)
         autoParkBtn = Ui.button(this, "", 11f);
         autoParkBtn.setPadding(Ui.dp(this, 10), Ui.dp(this, 9), Ui.dp(this, 10), Ui.dp(this, 9));
         setAutoParkBtnLook();
-        left.addView(autoParkBtn, block(0, 0, 0, 8));
+        colPark.addView(autoParkBtn, block(0, 0, 0, 6));
 
-        // Baslat / Durdur
-        Button start = Ui.button(this, "Baslat", 13f);
-        Button stop = Ui.button(this, "Durdur", 13f);
-        left.addView(pair(start, stop), block(0, 0, 0, 6));
+        akuBtn = Ui.button(this, "", 11f);
+        akuBtn.setPadding(Ui.dp(this, 10), Ui.dp(this, 9), Ui.dp(this, 10), Ui.dp(this, 9));
+        setAkuBtnLook();
+        colPark.addView(akuBtn, block(0, 0, 0, 6));
 
-        // Video / Disk
-        Button videoBtn = Ui.button(this, "Video 10sn", 12f);
-        diskBtn = Ui.button(this, "Disk testi", 12f);
-        left.addView(pair(videoBtn, diskBtn), block(0, 0, 0, 6));
+        nightBtn = Ui.button(this, "", 11f);
+        nightBtn.setPadding(Ui.dp(this, 10), Ui.dp(this, 9), Ui.dp(this, 10), Ui.dp(this, 9));
+        setNightBtnLook();
+        colPark.addView(nightBtn, block(0, 0, 0, 8));
 
-        // Kayit yeri (genis, iki satir)
+        sectionLabel(colPark, "DEPOLAMA");
         storageBtn = Ui.button(this, "", 10f);
         storageBtn.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8));
-        left.addView(storageBtn, block(0, 0, 0, 6));
+        colPark.addView(storageBtn, block(0, 0, 0, 6));
 
-        // Guncelle / Koruma
-        Button updateBtn = Ui.button(this, "Guncelle", 12f);
+        diskBtn = Ui.button(this, "Disk testi", 12f);
+        colPark.addView(diskBtn, block(0, 0, 0, 6));
+        View fillerP = new View(this);
+        colPark.addView(fillerP, new LinearLayout.LayoutParams(1, 0, 1f));
+
+        // ===== SEKME: AYARLAR =====
+        sectionLabel(colAyar, "NTFY BILDIRIM");
+        serverEdit = Ui.input(this, "https://ntfy.sh", 10f);
+        colAyar.addView(serverEdit, block(0, 0, 0, 6));
+        topicEdit = Ui.input(this, "ntfy konu", 10f);
+        colAyar.addView(topicEdit, block(0, 0, 0, 6));
+        Button saveBtn = Ui.button(this, "Kaydet", 12f);
+        colAyar.addView(saveBtn, block(0, 0, 0, 8));
+
+        sectionLabel(colAyar, "SISTEM");
         korumaBtn = Ui.button(this, "", 11f);
-        left.addView(pair(updateBtn, korumaBtn), block(0, 0, 0, 6));
-
-        // ADB yardimci (genis)
+        colAyar.addView(korumaBtn, block(0, 0, 0, 6));
         Button adbBtn = Ui.button(this, "ADB yardimci", 12f);
-        left.addView(adbBtn, block(0, 0, 0, 6));
+        colAyar.addView(adbBtn, block(0, 0, 0, 6));
+        Button updateBtn = Ui.button(this, "Guncelle", 12f);
+        colAyar.addView(updateBtn, block(0, 0, 0, 6));
+        View fillerA = new View(this);
+        colAyar.addView(fillerA, new LinearLayout.LayoutParams(1, 0, 1f));
 
-        // Ayarlar (genis)
-        Button setBtn = Ui.button(this, "AYARLAR", 12f);
-        left.addView(setBtn, block(0, 0, 0, 6));
-
-        // Alt bosluk: kolonu esit dagit
-        View filler = new View(this);
-        left.addView(filler, new LinearLayout.LayoutParams(1, 0, 1f));
+        String srv = prefs.getString("ntfy_server", "");
+        serverEdit.setText(srv.isEmpty() ? Ntfy.DEFAULT_SERVER : srv);
+        String tp = prefs.getString("ntfy_topic", "");
+        topicEdit.setText(tp.isEmpty() ? Ntfy.DEFAULT_TOPIC : tp);
 
         // ================= SAG PANEL: durum + kameralar =================
         LinearLayout right = new LinearLayout(this);
@@ -738,68 +845,30 @@ public class MainActivity extends Activity {
         grid.addView(row2, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         right.addView(grid, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Alt panel: hassasiyet + ntfy (kart)
-        LinearLayout bottom = new LinearLayout(this);
-        bottom.setOrientation(LinearLayout.VERTICAL);
-        bottom.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
-        Ui.card(bottom, this, Ui.CARD);
+        // (Alt kart kaldirildi: hassasiyet NOBET, ntfy AYARLAR sekmesine tasindi; izgara buyudu)
 
-        LinearLayout sensRow = new LinearLayout(this);
-        sensRow.setOrientation(LinearLayout.HORIZONTAL);
-        sensRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        TextView sensLabel = Ui.text(this, "Hassasiyet", 11f, Ui.MUTED, false);
-        sensRow.addView(sensLabel, margin(0, 0, 10, 0));
-        sensBar = new SeekBar(this);
-        sensBar.setMax(100);
-        sensBar.setProgress(prefs.getInt("sens", 25));
-        sensBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (fromUser) prefs.edit().putInt("sens", progress).apply();
-            }
-
-            @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {
-            }
-
-            @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {
-            }
-        });
-        try {
-            sensBar.getProgressDrawable().setColorFilter(
-                    Ui.ACCENT, android.graphics.PorterDuff.Mode.SRC_IN);
-            sensBar.getThumb().setColorFilter(
-                    Ui.ACCENT, android.graphics.PorterDuff.Mode.SRC_IN);
-        } catch (Throwable ignored) {
-        }
-        sensRow.addView(sensBar, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button zoneBtn = Ui.button(this, "Bolge", 11f);
-        sensRow.addView(zoneBtn, margin(10, 0, 0, 0));
-        bottom.addView(sensRow, margin(0, 0, 0, 6));
-
-        LinearLayout tgRow = new LinearLayout(this);
-        tgRow.setOrientation(LinearLayout.HORIZONTAL);
-        serverEdit = Ui.input(this, "https://ntfy.sh", 10f);
-        topicEdit = Ui.input(this, "ntfy konu (opsiyonel)", 10f);
-        Button saveBtn = Ui.button(this, "Kaydet", 12f);
-        serverEdit.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.34f));
-        topicEdit.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.44f));
-        saveBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.22f));
-        tgRow.addView(serverEdit);
-        tgRow.addView(topicEdit, margin(6, 0, 0, 0));
-        tgRow.addView(saveBtn, margin(6, 0, 0, 0));
-        bottom.addView(tgRow);
-
-        String srv = prefs.getString("ntfy_server", "");
-        serverEdit.setText(srv.isEmpty() ? "https://ntfy.sh" : srv);
-        topicEdit.setText(prefs.getString("ntfy_topic", ""));
-
-        right.addView(bottom, block(0, 8, 0, 0));
-
-        root.addView(left, new LinearLayout.LayoutParams(Ui.dp(this, 210), ViewGroup.LayoutParams.MATCH_PARENT));
-        root.addView(right, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        body.addView(left, new LinearLayout.LayoutParams(Ui.dp(this, 210), ViewGroup.LayoutParams.MATCH_PARENT));
+        body.addView(right, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        root.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         setContentView(root);
+        int t = prefs.getInt("ui_tab", 0);
+        showTab(t < 0 || t > 2 ? 0 : t);
+
+        tabNobet.setOnClickListener(v -> showTab(0));
+        tabPark.setOnClickListener(v -> showTab(1));
+        tabAyar.setOnClickListener(v -> showTab(2));
+        akuBtn.setOnClickListener(v -> {
+            boolean on = !prefs.getBoolean("aku_guard", true);
+            prefs.edit().putBoolean("aku_guard", on).apply();
+            setAkuBtnLook();
+            afterSettingChange("aku_guard", on);
+        });
+        nightBtn.setOnClickListener(v -> {
+            boolean on = !prefs.getBoolean("night_adapt", true);
+            prefs.edit().putBoolean("night_adapt", on).apply();
+            setNightBtnLook();
+            afterSettingChange("night_adapt", on);
+        });
 
         start.setOnClickListener(v -> startAll());
         stop.setOnClickListener(v -> stopAll());
@@ -822,7 +891,6 @@ public class MainActivity extends Activity {
         zoneBtn.setOnClickListener(v -> showZoneEditor());
         updateBtn.setOnClickListener(v -> doUpdate());
         adbBtn.setOnClickListener(v -> adbMenu());
-        setBtn.setOnClickListener(v -> showSettings());
         korumaBtn.setOnClickListener(v -> {
             boolean ok = Protection.enable(this);
             updateKorumaBtn();
@@ -848,9 +916,13 @@ public class MainActivity extends Activity {
         updateStorageBtn();
         updateKorumaBtn();
         saveBtn.setOnClickListener(v -> {
+            String sAddr = serverEdit.getText().toString().trim();
+            String sTopic = topicEdit.getText().toString().trim();
+            if (sAddr.isEmpty()) { sAddr = Ntfy.DEFAULT_SERVER; serverEdit.setText(sAddr); }
+            if (sTopic.isEmpty()) { sTopic = Ntfy.DEFAULT_TOPIC; topicEdit.setText(sTopic); }
             prefs.edit()
-                    .putString("ntfy_server", serverEdit.getText().toString().trim())
-                    .putString("ntfy_topic", topicEdit.getText().toString().trim())
+                    .putString("ntfy_server", sAddr)
+                    .putString("ntfy_topic", sTopic)
                     .apply();
             loadNtfy();
             lastCmdSince = System.currentTimeMillis() / 1000;
@@ -1034,6 +1106,38 @@ public class MainActivity extends Activity {
         boolean on = prefs.getBoolean("auto_park", false);
         autoParkBtn.setText(on ? "OTO PARK: ACIK" : "Oto park: kapali");
         Ui.setToggle(autoParkBtn, this, on, Ui.ACCENT);
+    }
+
+    private void setAkuBtnLook() {
+        if (akuBtn == null) return;
+        boolean on = prefs.getBoolean("aku_guard", true);
+        akuBtn.setText(on ? "AKU KORUMASI: ACIK" : "Aku korumasi: kapali");
+        Ui.setToggle(akuBtn, this, on, Ui.GOOD);
+    }
+
+    private void setNightBtnLook() {
+        if (nightBtn == null) return;
+        boolean on = prefs.getBoolean("night_adapt", true);
+        nightBtn.setText(on ? "GECE ESIGI: ACIK" : "Gece esigi: kapali");
+        Ui.setToggle(nightBtn, this, on, Ui.GOOD);
+    }
+
+    /** Sekme degistirir: ilgili kolonu gosterir, sekme dugmelerini isaretler. */
+    private void showTab(int which) {
+        if (colNobet == null || colPark == null || colAyar == null) return;
+        colNobet.setVisibility(which == 0 ? View.VISIBLE : View.GONE);
+        colPark.setVisibility(which == 1 ? View.VISIBLE : View.GONE);
+        colAyar.setVisibility(which == 2 ? View.VISIBLE : View.GONE);
+        Ui.setToggle(tabNobet, this, which == 0, Ui.ACCENT);
+        Ui.setToggle(tabPark, this, which == 1, Ui.ACCENT);
+        Ui.setToggle(tabAyar, this, which == 2, Ui.ACCENT);
+        prefs.edit().putInt("ui_tab", which).apply();
+    }
+
+    /** Kolon icine koyu, kucuk bolum etiketi ekler. */
+    private void sectionLabel(LinearLayout col, String s) {
+        TextView t = Ui.text(this, s, 9.5f, Ui.MUTED, true);
+        col.addView(t, margin(2, 8, 0, 4));
     }
 
     private void updateKorumaBtn() {

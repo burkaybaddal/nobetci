@@ -66,7 +66,7 @@ public final class ControlLoop {
                 continue;
             }
             String topic = c.getSharedPreferences("ayar", Context.MODE_PRIVATE)
-                    .getString("ntfy_topic", "");
+                    .getString("ntfy_topic", Ntfy.DEFAULT_TOPIC);
             String server = c.getSharedPreferences("ayar", Context.MODE_PRIVATE)
                     .getString("ntfy_server", "https://ntfy.sh");
             if (topic == null || topic.trim().isEmpty()) {
@@ -104,7 +104,7 @@ public final class ControlLoop {
     }
 
     private static String topic(Context c) {
-        return c.getSharedPreferences("ayar", Context.MODE_PRIVATE).getString("ntfy_topic", "");
+        return c.getSharedPreferences("ayar", Context.MODE_PRIVATE).getString("ntfy_topic", Ntfy.DEFAULT_TOPIC);
     }
 
     private static String server(Context c) {
@@ -208,7 +208,7 @@ public final class ControlLoop {
             Context c = ctx();
             if (c == null) return;
             String topic = c.getSharedPreferences("ayar", Context.MODE_PRIVATE)
-                    .getString("ntfy_topic", "");
+                    .getString("ntfy_topic", Ntfy.DEFAULT_TOPIC);
             if (topic == null || topic.trim().isEmpty()) return;
             String server = c.getSharedPreferences("ayar", Context.MODE_PRIVATE)
                     .getString("ntfy_server", "https://ntfy.sh");
@@ -222,7 +222,7 @@ public final class ControlLoop {
             Context c = ctx();
             if (c == null) return;
             String topic = c.getSharedPreferences("ayar", Context.MODE_PRIVATE)
-                    .getString("ntfy_topic", "");
+                    .getString("ntfy_topic", Ntfy.DEFAULT_TOPIC);
             if (topic == null || topic.trim().isEmpty()) return;
             String server = c.getSharedPreferences("ayar", Context.MODE_PRIVATE)
                     .getString("ntfy_server", "https://ntfy.sh");

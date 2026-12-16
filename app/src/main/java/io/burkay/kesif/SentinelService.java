@@ -420,7 +420,7 @@ public class SentinelService extends Service {
     /** retry=true ise ag hatasinda 5 sn bekle + 1 kez daha dene (arac Wi-Fi'i gec acilir). */
     private void pushPhoto(File jpg, String title, String cam, String reason, boolean retry, int prio) {
         SharedPreferences p = getSharedPreferences("ayar", Context.MODE_PRIVATE);
-        String topic = p.getString("ntfy_topic", "");
+        String topic = p.getString("ntfy_topic", Ntfy.DEFAULT_TOPIC);
         if (topic == null || topic.trim().isEmpty()) return;
         String server = p.getString("ntfy_server", "https://ntfy.sh");
         int attempts = retry ? 2 : 1;
@@ -449,7 +449,7 @@ public class SentinelService extends Service {
     private void warnAku(double v) {
         try {
             SharedPreferences p = getSharedPreferences("ayar", Context.MODE_PRIVATE);
-            String topic = p.getString("ntfy_topic", "");
+            String topic = p.getString("ntfy_topic", Ntfy.DEFAULT_TOPIC);
             if (topic == null || topic.trim().isEmpty()) return;
             String server = p.getString("ntfy_server", "https://ntfy.sh");
             final String msg = "12V aku " + String.format(Locale.US, "%.1fV", v)

@@ -120,14 +120,11 @@
 <header>
   <h1><span id="dot" class="dot"></span> Burkay Nobetci</h1>
   <div class="row">
-    <input id="srv" placeholder="sunucu (https://ntfy.sh)" autocapitalize="off" style="flex:0 0 38%" />
-  </div>
-  <div class="row">
-    <input id="topic" placeholder="ntfy konu adi (aractakiyle ayni)" autocapitalize="off" />
+    <input id="topic" placeholder="ntfy konu adi" autocapitalize="off" />
     <button id="save">Kaydet</button>
     <button id="refresh" class="ghost">↻</button>
   </div>
-  <div class="hint" id="hint">Araçtaki uygulamada yazdığın <b>konu adını</b> buraya gir. Aynı adda olmalı. Sonra Sağ üst ↻ ile yenile. Bildirim için: telefonda ntfy uygulamasını kurup aynı konuya abone ol.</div>
+  <div class="hint" id="hint">Konu ve sunucu (https://ntfy.sh) sabittir, <b>elle giriş gerekmez</b>; araçtaki uygulamayla aynı konuyu kullanır. Bildirim için: telefonda ntfy uygulamasını kurup <b>nobetci-brky-8k3v7q</b> konusuna abone ol.</div>
   <div class="statusbar">
     <span class="sb"><i id="stDot" class="sdot"></i><span id="stTxt">Bağlanıyor…</span></span>
     <span class="sb">WiFi <b id="stWifi">—</b></span>
@@ -203,7 +200,7 @@
   </section>
 
   <div id="feed">
-    <div class="empty" id="empty">Henüz konu girilmemiş.<br/>Yukarıya konu adını yazıp Kaydet.</div>
+    <div class="empty" id="empty">Bu konuda henüz olay yok.<br/>Araçtaki nöbetçiyi aç ve hareket dene.</div>
   </div>
 </main>
 <div class="lightbox" id="lightbox"><img id="lightimg" /></div>
@@ -216,22 +213,21 @@ let timer = null;
 let allItems = [];
 let selectedCam = null;
 
-function server(){
-  let s = localStorage.getItem('server') || 'https://ntfy.sh';
-  s = s.trim();
-  if(!s.startsWith('http')) s = 'https://' + s;
-  while(s.endsWith('/')) s = s.slice(0,-1);
-  return s;
+const DEF_SERVER = 'https://ntfy.sh';
+const DEF_TOPIC = 'nobetci-brky-8k3v7q';
+
+function server(){ return DEF_SERVER; }
+function topic(){
+  const t = localStorage.getItem('topic');
+  return (t && t.trim()) ? t : DEF_TOPIC;
 }
-function topic(){ return localStorage.getItem('topic') || ''; }
 
 $('#topic').value = topic();
-$('#srv').value = localStorage.getItem('server') || 'https://ntfy.sh';
 $('#save').onclick = () => {
-  const t = $('#topic').value.trim().replace(/[^A-Za-z0-9_-]/g,'');
+  let t = $('#topic').value.trim().replace(/[^A-Za-z0-9_-]/g,'');
+  if(!t) t = DEF_TOPIC;
   $('#topic').value = t;
   localStorage.setItem('topic', t);
-  localStorage.setItem('server', $('#srv').value.trim() || 'https://ntfy.sh');
   allItems = []; selectedCam = null;
   sinceSec = Math.floor(Date.now()/1000) - 3600;
   FEED.innerHTML = '';
@@ -602,9 +598,9 @@ function renderFeed(){
 
   if(!items.length){
     EMPTY.style.display='block';
-    EMPTY.textContent = topic()
-      ? (selectedCam ? (selectedCam + ' için olay yok.') : 'Bu konuda henüz olay yok. Araçta nöbetçiyi aç ve hareket dene.')
-      : 'Henüz konu girilmemiş. Yukarıya konu adını yazıp Kaydet.';
+    EMPTY.textContent = selectedCam
+      ? (selectedCam + ' için olay yok.')
+      : 'Bu konuda henüz olay yok. Araçta nöbetçiyi aç ve hareket dene.';
     // temizle (radar hariç)
     [...FEED.querySelectorAll('.card')].forEach(c=>c.remove());
     return;

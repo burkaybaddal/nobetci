@@ -11,6 +11,10 @@ import java.nio.charset.StandardCharsets;
 /** ntfy.sh ile bildirim: mesaj (POST) ve fotograf eki (PUT). Hesap/token gerekmez. */
 public final class Ntfy {
 
+    /** Sabit varsayilanlar: arac uygulamasi ve cep PWA ayni degerleri kullanir. */
+    public static final String DEFAULT_SERVER = "https://ntfy.sh";
+    public static final String DEFAULT_TOPIC = "nobetci-brky-8k3v7q";
+
     private final String server;
     private final String topic;
 
