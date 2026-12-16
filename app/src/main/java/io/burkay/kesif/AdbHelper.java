@@ -18,19 +18,37 @@ public final class AdbHelper {
 
     static final String PKG = "io.burkay.kesif";
     private static final int T = 6000;
-    private static final int CONNECT_TIMEOUT = 1200;
-    private static final int MAX_ATTEMPTS = 48;
+
+    /** Son calisan ADB adresi ("host:port") — hizli yol icin kaydedilir. */
+    static final String PREF_ENDPOINT = "adb_endpoint";
 
     private static AdbClient client;
     private static volatile String lastAdbStatus = "baglanti yok";
+    private static boolean pendingApproval;
+    private static String bestStatus;
 
     private AdbHelper() {
+    }
+
+    private static android.content.SharedPreferences prefs(Context c) {
+        if (c == null) return null;
+        return c.getApplicationContext()
+                .getSharedPreferences("ayar", android.content.Context.MODE_PRIVATE);
     }
 
     public static String accessibilityComponent() {
         return PKG + "/" + KeepAccessibility.class.getName();
     }
 
+    /**
+     * Baglanti kurar. Strateji (hizli -> yavas):
+     *  1. Son calisan adres (kayitli) - genelde 1 sn icinde biter.
+     *  2. Bilinen adresler x 5555.
+     *  3. Bilinen adresler x diger bilinen ADB portlari.
+     *  4. LISTEN eden az sayida ek port.
+     * "Onay bekleniyor" durumunda diger adreslere gecilmez: aractaki onay
+     * penceresi acik kalir, baska adresi taramak onu oldurur.
+     */
     public static synchronized AdbClient conn(Context c) {
         if (client != null) {
             if (client.connected() && client.ping()) return client;
@@ -42,26 +60,86 @@ public final class AdbHelper {
             lastAdbStatus = "RSA anahtari uretilemedi";
             return null;
         }
+        pendingApproval = false;
+        bestStatus = null;
+        lastAdbStatus = "baglanti yok";
 
-        String best = null;
-        int attempts = 0;
-        outer:
-        for (String host : hosts(c)) {
-            for (int p : ports()) {
-                if (attempts++ >= MAX_ATTEMPTS) break outer;
-                AdbClient cl = new AdbClient();
-                if (cl.connect(key, host, p, CONNECT_TIMEOUT)) {
-                    client = cl;
-                    lastAdbStatus = "bagli " + host + ":" + p;
-                    return cl;
-                }
-                String s = cl.status();
-                cl.close();
-                if (preferStatus(s)) best = s;
-                else if (best == null) best = s;
+        // 1) Son calisan adres.
+        android.content.SharedPreferences p = prefs(c);
+        String cached = p == null ? null : p.getString(PREF_ENDPOINT, null);
+        if (cached != null) {
+            int ci = cached.lastIndexOf(':');
+            if (ci > 0) {
+                AdbClient cl = tryConnect(c, key, cached.substring(0, ci),
+                        cached.substring(ci + 1), 2500);
+                if (cl != null) return cl;
+                if (pendingApproval) return finishFailed();
             }
         }
-        lastAdbStatus = best != null ? best : "baglanti yok";
+
+        java.util.List<String> hs = hosts(c);
+
+        // 2) Bilinen adresler x 5555 (bilinen tek gercek ADB portlari).
+        for (String host : hs) {
+            AdbClient cl = tryConnect(c, key, host, "5555", 1500);
+            if (cl != null) return cl;
+            if (pendingApproval) return finishFailed();
+        }
+
+        // 3) Bilinen adresler x diger bilinen portlar.
+        for (int port : new int[]{5556, 5557, 5558, 5037}) {
+            for (String host : hs) {
+                AdbClient cl = tryConnect(c, key, host, String.valueOf(port), 1200);
+                if (cl != null) return cl;
+                if (pendingApproval) return finishFailed();
+            }
+        }
+
+        // 4) Son care: gercekten LISTEN eden az sayida ek port.
+        for (int port : listeningPorts()) {
+            if (port == 5555 || (port >= 5556 && port <= 5558) || port == 5037) continue;
+            for (String host : hs) {
+                AdbClient cl = tryConnect(c, key, host, String.valueOf(port), 800);
+                if (cl != null) return cl;
+                if (pendingApproval) return finishFailed();
+            }
+        }
+        return finishFailed();
+    }
+
+    private static AdbClient finishFailed() {
+        if (bestStatus != null) lastAdbStatus = bestStatus;
+        return null;
+    }
+
+    /** Tek adres dener; basarirsa istemciyi ve adresi kaydeder. */
+    private static AdbClient tryConnect(Context c, AdbKey key,
+                                        String host, String portStr, int timeoutMs) {
+        int port;
+        try {
+            port = Integer.parseInt(portStr.trim());
+        } catch (Throwable t) {
+            return null;
+        }
+        AdbClient cl = new AdbClient();
+        if (cl.connect(key, host, port, timeoutMs)) {
+            client = cl;
+            lastAdbStatus = "bagli " + host + ":" + port;
+            try {
+                android.content.SharedPreferences p = prefs(c);
+                if (p != null) p.edit().putString(PREF_ENDPOINT, host + ":" + port).apply();
+            } catch (Throwable ignored) {
+            }
+            return cl;
+        }
+        String s = cl.status();
+        cl.close();
+        if (s != null && (s.contains("onay") || s.contains("izin"))) {
+            pendingApproval = true;
+            bestStatus = s + " (" + host + ":" + port + ")";
+        } else if (s != null && (preferStatus(s) || bestStatus == null)) {
+            bestStatus = s;
+        }
         return null;
     }
 
@@ -69,18 +147,18 @@ public final class AdbHelper {
     static java.util.List<String> hosts(Context c) {
         java.util.List<String> hosts = new java.util.ArrayList<>();
         // 1) Aracin gercek Wi-Fi IP'si (adbd burada dinler; 192.168.10.10)
-        String wifi = c == null ? null : wifiAddress(c);
+        String wifi = c == null ? null : wifiIp(c);
         if (wifi != null) hosts.add(wifi);
-        // 2) Tum yerel IPv4'ler
-        for (String ip : localAddresses()) if (!hosts.contains(ip)) hosts.add(ip);
-        // 3) Loopback (bazi surumlerde burada da dinler)
+        // 2) Loopback (bazi surumlerde burada da dinler)
         if (!hosts.contains("127.0.0.1")) hosts.add("127.0.0.1");
-        // 4) Bilinen arac IP'si (wlan0'a atanmamis olsa da dene)
+        // 3) Bilinen arac IP'si (wlan0'a atanmamis olsa da dene)
         if (!hosts.contains("192.168.10.10")) hosts.add("192.168.10.10");
+        // 4) Tum yerel IPv4'ler
+        for (String ip : localIps()) if (!hosts.contains(ip)) hosts.add(ip);
         return hosts;
     }
 
-    /** Denenecek portlar: bilinen ADB portlari once, sonra LISTEN edenler. */
+    /** Denenecek portlar (tarama/tani icin): bilinenler once, sonra LISTEN edenler. */
     static java.util.List<Integer> ports() {
         java.util.LinkedHashSet<Integer> ports = new java.util.LinkedHashSet<>();
         ports.add(5555);
@@ -95,41 +173,70 @@ public final class AdbHelper {
     /**
      * Her adres/port icin ne oldugunu tek tek yazar: TCP acik mi, el sikisma oldu mu,
      * onay mi bekleniyor. "Baglanmiyor" durumunda nedeni dogrudan bu tablo verir.
+     * Tarama sinirlidir: once son calisan adres, sonra bilinen kombinasyonlar.
      */
     public static String probeTable(Context c) {
         StringBuilder sb = new StringBuilder();
         AdbKey key = AdbKey.get(c);
         if (key == null) return "RSA anahtari uretilemedi";
-        sb.append("wifi=").append(wifiAddress(c)).append("  sdk=")
+        sb.append("wifi=").append(wifiIp(c)).append("  sdk=")
                 .append(android.os.Build.VERSION.SDK_INT).append('\n');
         sb.append("adbd 5555: ")
-                .append(DeviceInfo.adbPortOpen(c) ? "DINLIYOR" : "kapali").append("\n\n");
-        int open = 0;
+                .append(DeviceInfo.adbPortOpen() ? "DINLIYOR" : "kapali").append('\n');
+        android.content.SharedPreferences p = prefs(c);
+        if (p != null) {
+            String ep = p.getString(PREF_ENDPOINT, null);
+            if (ep != null) sb.append("son adres: ").append(ep).append('\n');
+        }
+        sb.append('\n');
+
+        // Sinirli kombinasyon listesi: cached + hosts x bilinen portlar.
+        java.util.LinkedHashSet<String> combos = new java.util.LinkedHashSet<>();
+        if (p != null) {
+            String ep = p.getString(PREF_ENDPOINT, null);
+            if (ep != null) combos.add(ep);
+        }
+        java.util.List<Integer> ps = new java.util.ArrayList<>();
+        ps.add(5555);
+        ps.add(5556);
+        ps.add(5557);
+        ps.add(5558);
+        ps.add(5037);
         for (String host : hosts(c)) {
-            for (int p : ports()) {
-                String tcp;
-                boolean tcpOk = false;
-                long t0 = System.currentTimeMillis();
-                try (java.net.Socket s = new java.net.Socket()) {
-                    s.connect(new java.net.InetSocketAddress(host, p), 700);
-                    tcpOk = true;
-                    tcp = "TCP acik";
-                } catch (Throwable e) {
-                    tcp = "TCP yok (" + e.getClass().getSimpleName() + ")";
-                }
-                long dt = System.currentTimeMillis() - t0;
-                String hans = "-";
-                if (tcpOk) {
-                    open++;
-                    AdbClient cl = new AdbClient();
-                    boolean ok = cl.connect(key, host, p, 4000);
-                    hans = ok ? "BAGLANDI" : cl.status();
-                    cl.close();
-                }
-                sb.append(host).append(':').append(p).append("  ")
-                        .append(tcp).append(" (").append(dt).append("ms)  ")
-                        .append(hans).append('\n');
+            for (int port : ps) combos.add(host + ":" + port);
+        }
+
+        int open = 0;
+        int probed = 0;
+        int maxProbes = 30;
+        for (String combo : combos) {
+            if (probed >= maxProbes) break;
+            probed++;
+            int ci = combo.lastIndexOf(':');
+            String host = combo.substring(0, ci);
+            int port = Integer.parseInt(combo.substring(ci + 1));
+            String tcp;
+            boolean tcpOk = false;
+            long t0 = System.currentTimeMillis();
+            try (java.net.Socket s = new java.net.Socket()) {
+                s.connect(new java.net.InetSocketAddress(host, port), 400);
+                tcpOk = true;
+                tcp = "TCP acik";
+            } catch (Throwable e) {
+                tcp = "TCP yok (" + e.getClass().getSimpleName() + ")";
             }
+            long dt = System.currentTimeMillis() - t0;
+            String hans = "-";
+            if (tcpOk) {
+                open++;
+                AdbClient cl = new AdbClient();
+                boolean ok = cl.connect(key, host, port, 4000);
+                hans = ok ? "BAGLANDI" : cl.status();
+                cl.close();
+            }
+            sb.append(host).append(':').append(port).append("  ")
+                    .append(tcp).append(" (").append(dt).append("ms)  ")
+                    .append(hans).append('\n');
         }
         if (open == 0) {
             sb.append("\nHicbir port acik degil. TestTools'ta 'Wireless adb debug switch' ")
@@ -147,8 +254,8 @@ public final class AdbHelper {
         return lastAdbStatus;
     }
 
-    /** Wi-Fi IP adresi (WifiManager). Paket ici: DeviceInfo da kullanir. */
-    static String wifiAddress(Context c) {
+    /** Wi-Fi IP'si (WifiManager). */
+    private static String wifiIp(Context c) {
         try {
             android.net.wifi.WifiManager wm =
                     (android.net.wifi.WifiManager) c.getApplicationContext()
@@ -164,7 +271,7 @@ public final class AdbHelper {
     }
 
     /** Cihazin tum yerel IPv4 adresleri (wlan0 vb.). */
-    static java.util.List<String> localAddresses() {
+    private static java.util.List<String> localIps() {
         java.util.List<String> out = new java.util.ArrayList<>();
         try {
             java.util.Enumeration<java.net.NetworkInterface> en =
@@ -193,10 +300,10 @@ public final class AdbHelper {
 
     public static String probeInfo(Context c) {
         StringBuilder sb = new StringBuilder();
-        String wifi = c == null ? null : wifiAddress(c);
+        String wifi = c == null ? null : wifiIp(c);
         if (wifi != null) sb.append("wifi=").append(wifi).append(' ');
         sb.append("IP'ler: ");
-        java.util.List<String> ips = localAddresses();
+        java.util.List<String> ips = localIps();
         if (ips.isEmpty()) sb.append("(yok) ");
         for (String h : ips) sb.append(h).append(' ');
         sb.append("| portlar: ");
@@ -376,14 +483,10 @@ public final class AdbHelper {
         if (cl == null) {
             StringBuilder sb = new StringBuilder("ADB YOK: ");
             sb.append(lastAdbStatus).append('\n');
-            if (!DeviceInfo.adbPortOpen(c)) {
+            if (!DeviceInfo.adbPortOpen()) {
                 sb.append("adbd 5555 kapali: TestTools > 'Wireless adb debug switch' ")
                         .append("acilmali.\nTestTools sifresi IMEI'den uretilir ")
                         .append("(electro.app.br/usb, IMEI son 6 hane).\n");
-            } else {
-                sb.append("adbd 5555 DINLIYOR (TCP acik) ama el sikisma tamamlanmadi.\n")
-                        .append("Araçta 'Hata ayiklamaya izin verilsin mi?' penceresinde ")
-                        .append("'Her zaman izin ver' secilmeli.\n");
             }
             sb.append(probeInfo(c));
             return sb.toString();

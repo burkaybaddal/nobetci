@@ -49,6 +49,8 @@ public final class AdbClient {
     private int maxPayload = 4096;
     private boolean pubkeySent = false;
     private boolean sigSent = false;
+    /** Son read() zaman asimiyla mi kesildi (durum mesaji icin). */
+    private boolean readTimedOut = false;
 
     public String status() {
         return status;
@@ -97,7 +99,8 @@ public final class AdbClient {
             while (true) {
                 Packet p = read();
                 if (p == null) {
-                    status = pubkeySent ? "onay bekleniyor (aracta izin ver)" : "yanit yok";
+                    status = pubkeySent ? "onay bekleniyor (aracta izin ver)"
+                            : (readTimedOut ? "zaman asimi" : "yanit yok");
                     close();
                     return false;
                 }
@@ -309,21 +312,33 @@ public final class AdbClient {
             }
         }
         // Boyut dogrulama: shell tarafinda gercekten yazildi mi?
+        // cat hala yaziyor olabilir; kisa araliklarla birkac kez dene.
         if (ok) {
-            String size = shellLine("stat -c %s '" + remotePath.replace("'", "'\\''") + "'", 8000);
+            long target = file.length();
             long remoteSize = -1;
-            try {
-                if (size != null) remoteSize = Long.parseLong(size.trim());
-            } catch (Throwable ignored) {
+            String safe = remotePath.replace("'", "'\\''");
+            for (int i = 0; i < 6 && remoteSize != target; i++) {
+                String size = shellLine("stat -c %s '" + safe + "'", 8000);
+                try {
+                    if (size != null) remoteSize = Long.parseLong(size.trim());
+                } catch (Throwable ignored) {
+                }
+                if (remoteSize != target) {
+                    try {
+                        Thread.sleep(500);
+                    } catch (InterruptedException e) {
+                        break;
+                    }
+                }
             }
-            ok = remoteSize == file.length();
+            ok = remoteSize == target;
         }
         return ok;
     }
 
     /** ACK/veri paketlerini kisa sure bosaltir. */
     private void drain(int local, int remote) {
-        long until = System.currentTimeMillis() + 1200;
+        long until = System.currentTimeMillis() + 2500;
         try {
             int old = sock.getSoTimeout();
             sock.setSoTimeout(150);
@@ -383,6 +398,7 @@ public final class AdbClient {
     private int pendingCmd, pendingArg0, pendingArg1;
 
     private Packet read() {
+        readTimedOut = false;
         try {
             if (payloadBuf == null) {
                 while (hdrFill < 24) {
@@ -424,6 +440,7 @@ public final class AdbClient {
             payloadFill = 0;
             return p;
         } catch (Throwable t) {
+            readTimedOut = t instanceof java.net.SocketTimeoutException;
             return null;
         }
     }

@@ -36,7 +36,7 @@ public final class Status {
             o.put("wifiOn", wifiConnected(c));
             o.put("net", netOnline(c));
             File base = Store.chooseBase(c);
-            o.put("used", Store.sizeOf(new File(base, "park")) + Store.sizeOf(new File(base, "video")));
+            o.put("used", Store.sizeOf(new File(base, "park")) + Store.sizeOf(new File(base, "video")) + Store.sizeOf(new File(base, "foto")));
             o.put("loc", base.getAbsolutePath().contains("emulated") || base.getAbsolutePath().startsWith("/mnt")
                     ? "dahili" : "SD");
             o.put("locPath", base.getAbsolutePath());

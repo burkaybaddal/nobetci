@@ -184,13 +184,13 @@ public class SentinelService extends Service {
                     // Her kameradan gercek (ekransiz GL) JPEG al + hareket algila
                     for (int ch = 1; ch <= cams.length; ch++) {
                         if (recs[ch - 1] == null) continue;
-                        File jf = new File(dir, "park_" + cams[ch - 1] + "_" + stamp + ".jpg");
+                        File jf = new File(dir, "tmp_motion.jpg");
                         boolean okj = recs[ch - 1].snapshot(jf, 2500);
                         log("foto " + cams[ch - 1] + "=" + okj
                                 + (jf.exists() ? (" " + (jf.length() / 1024) + "KB") : ""));
                         if (okj) {
                             try {
-                                checkMotion(ch, cams[ch - 1], jf);
+                                checkMotion(ch, cams[ch - 1], jf, dir, stamp);
                             } catch (Throwable ignored) {
                             }
                         }
@@ -206,9 +206,16 @@ public class SentinelService extends Service {
                         }
                     }
                 }
+                int motionIdx = 0;
+                long lastMotionMs = 0;
+                long lastMcuMs = System.currentTimeMillis();
                 while (running && (System.currentTimeMillis() - segStart) < SEG_MS) {
                     try {
-                        Mcu.ensureAwake(this);
+                        long nowMs = System.currentTimeMillis();
+                        if (nowMs - lastMcuMs > 10000) {
+                            lastMcuMs = nowMs;
+                            Mcu.ensureAwake(this);
+                        }
                         String istek = fotoIstek;
                         if (istek != null) {
                             fotoIstek = null;
@@ -250,6 +257,24 @@ public class SentinelService extends Service {
                             }
                             if (repaired) Cam.avm().startPreview();
                         }
+                        // Segment ici surekli hareket kontrolu: siradaki kamerayi tara.
+                        // Boylece segmentin ortasinda gelen kisi de yakalanir.
+                        if (nowMs - lastMotionMs > 1500) {
+                            lastMotionMs = nowMs;
+                            for (int k = 0; k < cams.length; k++) {
+                                motionIdx = (motionIdx + 1) % cams.length;
+                                if (recs[motionIdx] != null) break;
+                            }
+                            if (recs[motionIdx] != null) {
+                                File mj = new File(dir, "tmp_motion.jpg");
+                                if (recs[motionIdx].snapshot(mj, 1500)) {
+                                    try {
+                                        checkMotion(motionIdx + 1, cams[motionIdx], mj, dir, stamp);
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                            }
+                        }
                         Thread.sleep(400);
                     } catch (InterruptedException e) {
                         break;
@@ -278,28 +303,51 @@ public class SentinelService extends Service {
         }
     }
 
-    /** Gercek JPEG karesinden hareket algilar; tetiklenirse telefona gonderir. */
-    private void checkMotion(int ch, String cam, File jpg) {
+    /** Hassasiyet ayarina gore esik (0.04 cok duyarli .. 0.16 gevsek). */
+    private double motionThreshold() {
+        int p = getSharedPreferences("ayar", Context.MODE_PRIVATE).getInt("sens", 25);
+        return 0.16 - (p / 100.0) * 0.12;
+    }
+
+    /**
+     * Gercek JPEG karesinden hareket algilar; tetiklenirse dosyayi olay olarak
+     * isimlendirip telefona gonderir (ag gec gelirse tekrar dener), degilse
+     * gecici dosyayi siler (park dizini cop fotografla dolmasin).
+     */
+    private void checkMotion(int ch, String cam, File jpg, File dir, String stamp) {
         Bitmap tiny;
         try {
             BitmapFactory.Options o = new BitmapFactory.Options();
             o.inSampleSize = 8;
             tiny = BitmapFactory.decodeFile(jpg.getAbsolutePath(), o);
         } catch (Throwable t) {
+            jpg.delete();
             return;
         }
-        if (tiny == null) return;
+        if (tiny == null) {
+            jpg.delete();
+            return;
+        }
         Bitmap prev = prevSnap[ch - 1];
         prevSnap[ch - 1] = tiny;
-        if (prev == null) return;
+        if (prev == null) {
+            jpg.delete();
+            return;
+        }
 
         double d = diff(prev, tiny);
         long now = System.currentTimeMillis();
-        String reason = "skor=" + String.format(Locale.US, "%.3f", d);
+        double th = motionThreshold();
+        String reason = "skor=" + String.format(Locale.US, "%.3f", d)
+                + "/esik=" + String.format(Locale.US, "%.3f", th);
         log("hareket " + cam + " " + reason);
-        if (d > 0.12 && now - lastPushMs > 60000) {
+        if (d > th && now - lastPushMs > 60000) {
             lastPushMs = now;
-            pushPhoto(jpg, cam, reason);
+            File olay = new File(dir, "olay_" + cam + "_" + stamp + "_" + now + ".jpg");
+            if (!jpg.renameTo(olay)) olay = jpg;
+            pushPhoto(olay, cam, reason, true);
+        } else {
+            jpg.delete();
         }
     }
 
@@ -324,17 +372,34 @@ public class SentinelService extends Service {
     }
 
     private void pushPhoto(File jpg, String cam, String reason) {
+        pushPhoto(jpg, cam, reason, false);
+    }
+
+    /** retry=true ise ag hatasinda 5 sn bekle + 1 kez daha dene (arac Wi-Fi'i gec acilir). */
+    private void pushPhoto(File jpg, String cam, String reason, boolean retry) {
         SharedPreferences p = getSharedPreferences("ayar", Context.MODE_PRIVATE);
         String topic = p.getString("ntfy_topic", "");
         if (topic == null || topic.trim().isEmpty()) return;
         String server = p.getString("ntfy_server", "https://ntfy.sh");
-        try {
-            Ntfy n = new Ntfy(server, topic);
-            String when = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
-            String r = n.sendPhoto(jpg, cam + " hareket", cam + " | " + reason + " | " + when, 4);
-            log("ntfy " + cam + ": " + r);
-        } catch (Throwable t) {
-            log("ntfy hata: " + t);
+        int attempts = retry ? 2 : 1;
+        for (int attempt = 0; attempt < attempts; attempt++) {
+            if (attempt > 0) {
+                try {
+                    Thread.sleep(5000);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                log("ntfy " + cam + " tekrar deniyor");
+            }
+            try {
+                Ntfy n = new Ntfy(server, topic);
+                String when = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
+                String r = n.sendPhoto(jpg, cam + " hareket", cam + " | " + reason + " | " + when, 4);
+                log("ntfy " + cam + ": " + r);
+                if (r != null && r.startsWith("ok")) return;
+            } catch (Throwable t) {
+                log("ntfy hata: " + t);
+            }
         }
     }
 
@@ -385,7 +450,8 @@ public class SentinelService extends Service {
     @Override
     public void onDestroy() {
         running = false;
-        getSharedPreferences("ayar", Context.MODE_PRIVATE).edit().putBoolean(PREF_AUTO, false).apply();
+        // NOT: PREF_AUTO burada yazilmaz. Kullanici durdurmasi (togglePark) pref'i
+        // kendisi yazar; sistem oldururse watchdog PREF_AUTO ile servisi geri getirir.
         if (worker != null) {
             try {
                 worker.join(1500);

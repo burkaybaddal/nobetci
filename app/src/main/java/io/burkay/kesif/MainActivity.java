@@ -67,6 +67,11 @@ public class MainActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private TextView statusBar;
+    private TextView statusDot;
+    private TextView camChip;
+    private TextView recChip;
+    private final TextView[] liveDots = new TextView[TILE_COUNT];
+    private final TextView[] recBadges = new TextView[TILE_COUNT];
     private Button sentryBtn;
     private Button storageBtn;
     private Button parkBtn;
@@ -121,6 +126,7 @@ public class MainActivity extends Activity {
         public void run() {
             if (started) checkLiveness();
             AppState.liveCams = liveCount();
+            refreshTiles();
             ui.postDelayed(this, 4000);
         }
     };
@@ -273,19 +279,20 @@ public class MainActivity extends Activity {
         Updater.checkAndInstall(this, s -> runOnUiThread(() -> setStatus(s)));
     }
 
-    private void togglePark() {        boolean auto = prefs.getBoolean(SentinelService.PREF_AUTO, false);
+    private void togglePark() {
+        boolean auto = prefs.getBoolean(SentinelService.PREF_AUTO, false);
         if (auto) {
             SentinelService.stop(this);
             prefs.edit().putBoolean(SentinelService.PREF_AUTO, false).apply();
-            parkBtn.setText("Park Nobeti: KAPALI");
             setStatus("Park nobeti durduruldu.");
         } else {
             stopAll(); // onizlemeyi birak, kamerayi park nobetine devret
             SentinelService.start(this);
             prefs.edit().putBoolean(SentinelService.PREF_AUTO, true).apply();
-            parkBtn.setText("Park Nobeti: ACIK");
             setStatus("Park nobeti acik (ekransiz kayit). Araci birakabilirsin.");
         }
+        setParkBtnLook();
+        refreshTiles();
         sendStatusNow();
     }
 
@@ -588,62 +595,85 @@ public class MainActivity extends Activity {
 
     private void buildUi() {
         LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
+        root.setOrientation(LinearLayout.HORIZONTAL);
+        root.setBackgroundColor(Ui.BG);
+        root.setPadding(Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10));
 
-        LinearLayout bar = new LinearLayout(this);
-        Button start = new Button(this);
-        start.setText("Baslat");
-        Button stop = new Button(this);
-        stop.setText("Durdur");
-        sentryBtn = new Button(this);
-        sentryBtn.setText(prefs.getBoolean("sentry_on", false)
-                ? "Nobetci: ACIK" : "Nobetci: KAPALI");
-        Button videoBtn = new Button(this);
-        videoBtn.setText("Video 10sn");
-        storageBtn = new Button(this);
-        storageBtn.setTextSize(10f);
-        parkBtn = new Button(this);
-        parkBtn.setTextSize(10f);
-        parkBtn.setText(prefs.getBoolean(SentinelService.PREF_AUTO, false)
-                ? "Park Nobeti: ACIK" : "Park Nobeti: KAPALI");
-        diskBtn = new Button(this);
-        diskBtn.setText("Disk testi");
-        diskBtn.setTextSize(10f);
-        Button updateBtn = new Button(this);
-        updateBtn.setText("Guncelle");
-        updateBtn.setTextSize(10f);
-        korumaBtn = new Button(this);
-        korumaBtn.setText(Protection.isEnabled(this) ? "Koruma: ACIK" : "Koruma: kapali");
-        korumaBtn.setTextSize(10f);
-        Button adbBtn = new Button(this);
-        adbBtn.setText("ADB yardimci");
-        adbBtn.setTextSize(10f);
-        bar.addView(start);
-        bar.addView(stop);
-        bar.addView(sentryBtn);
-        bar.addView(videoBtn);
-        bar.addView(storageBtn);
-        bar.addView(parkBtn);
-        bar.addView(diskBtn);
-        bar.addView(updateBtn);
-        bar.addView(korumaBtn);
-        bar.addView(adbBtn);
+        // ================= SOL KOLON: kontroller =================
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
 
-        statusBar = new TextView(this);
-        statusBar.setTextSize(11f);
-        statusBar.setText("Hazir. Kayit: " + Store.describe(this));
-        statusBar.setPadding(12, 4, 12, 4);
+        TextView title = Ui.text(this, "NOBETCI", 20f, Ui.TEXT, true);
+        title.setTypeface(android.graphics.Typeface.create("sans-serif-black", android.graphics.Typeface.NORMAL));
+        left.addView(title);
+        TextView subtitle = Ui.text(this, "BYD Seal U DM-i - AVM nobeti", 10f, Ui.MUTED, false);
+        left.addView(subtitle, margin(0, 2, 0, 12));
 
-        LinearLayout sensRow = new LinearLayout(this);
-        TextView sensLabel = new TextView(this);
-        sensLabel.setText("Hassasiyet");
-        sensLabel.setTextSize(12f);
-        sensBar = new SeekBar(this);
-        sensBar.setMax(100);
-        sensBar.setProgress(25);
-        sensRow.addView(sensLabel);
-        sensRow.addView(sensBar, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        // Ana anahtar: Nobetci
+        sentryBtn = Ui.button(this, "", 15f);
+        sentryBtn.setPadding(Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14));
+        setSentryBtnLook();
+        left.addView(sentryBtn, block(0, 0, 0, 6));
 
+        parkBtn = Ui.button(this, "", 13f);
+        parkBtn.setPadding(Ui.dp(this, 10), Ui.dp(this, 11), Ui.dp(this, 10), Ui.dp(this, 11));
+        setParkBtnLook();
+        left.addView(parkBtn, block(0, 0, 0, 8));
+
+        // Baslat / Durdur
+        Button start = Ui.button(this, "Baslat", 13f);
+        Button stop = Ui.button(this, "Durdur", 13f);
+        left.addView(pair(start, stop), block(0, 0, 0, 6));
+
+        // Video / Disk
+        Button videoBtn = Ui.button(this, "Video 10sn", 12f);
+        diskBtn = Ui.button(this, "Disk testi", 12f);
+        left.addView(pair(videoBtn, diskBtn), block(0, 0, 0, 6));
+
+        // Kayit yeri (genis, iki satir)
+        storageBtn = Ui.button(this, "", 10f);
+        storageBtn.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8));
+        left.addView(storageBtn, block(0, 0, 0, 6));
+
+        // Guncelle / Koruma
+        Button updateBtn = Ui.button(this, "Guncelle", 12f);
+        korumaBtn = Ui.button(this, "", 11f);
+        left.addView(pair(updateBtn, korumaBtn), block(0, 0, 0, 6));
+
+        // ADB yardimci (genis)
+        Button adbBtn = Ui.button(this, "ADB yardimci", 12f);
+        left.addView(adbBtn, block(0, 0, 0, 6));
+
+        // Alt bosluk: kolonu esit dagit
+        View filler = new View(this);
+        left.addView(filler, new LinearLayout.LayoutParams(1, 0, 1f));
+
+        // ================= SAG PANEL: durum + kameralar =================
+        LinearLayout right = new LinearLayout(this);
+        right.setOrientation(LinearLayout.VERTICAL);
+
+        // Durum basligi (kart)
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        header.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
+        Ui.card(header, this, Ui.CARD);
+        statusDot = Ui.text(this, "\u25CF", 13f, Ui.MUTED, false);
+        header.addView(statusDot, margin(0, 0, 6, 0));
+        statusBar = Ui.text(this, "Hazir. Kayit: " + Store.describe(this), 11.5f, Ui.TEXT, false);
+        statusBar.setMaxLines(2);
+        statusBar.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        header.addView(statusBar, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        camChip = Ui.text(this, "KAM 0/4", 11f, Ui.MUTED, true);
+        chipBg(camChip, Ui.CARD_HI, Ui.MUTED);
+        header.addView(camChip, margin(6, 0, 0, 0));
+        recChip = Ui.text(this, " KAYIT ", 10f, 0xFFFFFFFF, true);
+        recChip.setVisibility(View.GONE);
+        recChip.setBackgroundColor(Ui.REC);
+        header.addView(recChip, margin(6, 0, 0, 0));
+        right.addView(header, block(0, 0, 0, 8));
+
+        // Kamera izgarasi 2x2
         LinearLayout grid = new LinearLayout(this);
         grid.setOrientation(LinearLayout.VERTICAL);
         LinearLayout row1 = new LinearLayout(this);
@@ -657,36 +687,67 @@ public class MainActivity extends Activity {
         }
         grid.addView(row1, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         grid.addView(row2, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        right.addView(grid, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Alt panel: hassasiyet + ntfy (kart)
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.VERTICAL);
+        bottom.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
+        Ui.card(bottom, this, Ui.CARD);
+
+        LinearLayout sensRow = new LinearLayout(this);
+        sensRow.setOrientation(LinearLayout.HORIZONTAL);
+        sensRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        TextView sensLabel = Ui.text(this, "Hassasiyet", 11f, Ui.MUTED, false);
+        sensRow.addView(sensLabel, margin(0, 0, 10, 0));
+        sensBar = new SeekBar(this);
+        sensBar.setMax(100);
+        sensBar.setProgress(prefs.getInt("sens", 25));
+        sensBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (fromUser) prefs.edit().putInt("sens", progress).apply();
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+            }
+        });
+        try {
+            sensBar.getProgressDrawable().setColorFilter(
+                    Ui.ACCENT, android.graphics.PorterDuff.Mode.SRC_IN);
+            sensBar.getThumb().setColorFilter(
+                    Ui.ACCENT, android.graphics.PorterDuff.Mode.SRC_IN);
+        } catch (Throwable ignored) {
+        }
+        sensRow.addView(sensBar, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bottom.addView(sensRow, margin(0, 0, 0, 6));
 
         LinearLayout tgRow = new LinearLayout(this);
         tgRow.setOrientation(LinearLayout.HORIZONTAL);
-        serverEdit = new EditText(this);
-        serverEdit.setHint("https://ntfy.sh");
-        serverEdit.setTextSize(9f);
-        serverEdit.setSingleLine(true);
-        serverEdit.setInputType(InputType.TYPE_CLASS_TEXT);
-        topicEdit = new EditText(this);
-        topicEdit.setHint("ntfy konu (opsiyonel)");
-        topicEdit.setTextSize(10f);
-        topicEdit.setSingleLine(true);
-        topicEdit.setInputType(InputType.TYPE_CLASS_TEXT);
-        serverEdit.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.35f));
-        topicEdit.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.65f));
-        Button saveBtn = new Button(this);
-        saveBtn.setText("Kaydet");
+        serverEdit = Ui.input(this, "https://ntfy.sh", 10f);
+        topicEdit = Ui.input(this, "ntfy konu (opsiyonel)", 10f);
+        Button saveBtn = Ui.button(this, "Kaydet", 12f);
+        serverEdit.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.34f));
+        topicEdit.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.44f));
+        saveBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.22f));
         tgRow.addView(serverEdit);
-        tgRow.addView(topicEdit);
-        tgRow.addView(saveBtn);
+        tgRow.addView(topicEdit, margin(6, 0, 0, 0));
+        tgRow.addView(saveBtn, margin(6, 0, 0, 0));
+        bottom.addView(tgRow);
 
         String srv = prefs.getString("ntfy_server", "");
         serverEdit.setText(srv.isEmpty() ? "https://ntfy.sh" : srv);
         topicEdit.setText(prefs.getString("ntfy_topic", ""));
 
-        root.addView(bar);
-        root.addView(statusBar);
-        root.addView(sensRow);
-        root.addView(grid, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        root.addView(tgRow);
+        right.addView(bottom, block(0, 8, 0, 0));
+
+        root.addView(left, new LinearLayout.LayoutParams(Ui.dp(this, 210), ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(right, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         setContentView(root);
 
         start.setOnClickListener(v -> startAll());
@@ -700,7 +761,7 @@ public class MainActivity extends Activity {
         adbBtn.setOnClickListener(v -> adbMenu());
         korumaBtn.setOnClickListener(v -> {
             boolean ok = Protection.enable(this);
-            korumaBtn.setText(Protection.isEnabled(this) ? "Koruma: ACIK" : "Koruma: kapali");
+            updateKorumaBtn();
             if (ok) {
                 setStatus("Koruma acildi (erisilebilirlik).");
             } else {
@@ -721,6 +782,7 @@ public class MainActivity extends Activity {
             return true;
         });
         updateStorageBtn();
+        updateKorumaBtn();
         saveBtn.setOnClickListener(v -> {
             prefs.edit()
                     .putString("ntfy_server", serverEdit.getText().toString().trim())
@@ -736,6 +798,7 @@ public class MainActivity extends Activity {
 
     private View makeTile(int idx) {
         FrameLayout box = new FrameLayout(this);
+        Ui.clipCard(box, this, Ui.CARD, 12);
         TextureView tv = new TextureView(this);
         views[idx] = tv;
         final int tile = idx;
@@ -761,16 +824,46 @@ public class MainActivity extends Activity {
             }
         });
 
-        TextView label = new TextView(this);
+        // Kamera etiketi (sol ust): "ON - avm4"
+        TextView label = Ui.text(this, "", 11f, 0xFFFFFFFF, true);
         labels[idx] = label;
-        label.setTextSize(11f);
-        label.setPadding(8, 2, 8, 2);
-        label.setTextColor(0xFFFFFFFF);
+        label.setPadding(Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 8), Ui.dp(this, 4));
+        label.setBackgroundColor(Ui.CHIP_BG);
         updateLabel(idx);
+
+        // Canlilik noktasi (sag ust)
+        TextView dot = Ui.text(this, "\u25CF", 12f, 0x55FFFFFF, false);
+        liveDots[idx] = dot;
+        dot.setPadding(Ui.dp(this, 6), Ui.dp(this, 2), Ui.dp(this, 6), Ui.dp(this, 2));
+
+        // REC rozeti (sag alt)
+        TextView rec = Ui.text(this, " REC ", 10f, 0xFFFFFFFF, true);
+        recBadges[idx] = rec;
+        rec.setPadding(Ui.dp(this, 6), Ui.dp(this, 2), Ui.dp(this, 6), Ui.dp(this, 2));
+        rec.setBackgroundColor(Ui.REC);
+        rec.setVisibility(View.GONE);
+
+        FrameLayout.LayoutParams lpLabel = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.TOP | android.view.Gravity.START);
+        lpLabel.topMargin = Ui.dp(this, 8);
+        lpLabel.leftMargin = Ui.dp(this, 8);
+        FrameLayout.LayoutParams lpDot = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.TOP | android.view.Gravity.END);
+        lpDot.topMargin = Ui.dp(this, 8);
+        lpDot.rightMargin = Ui.dp(this, 8);
+        FrameLayout.LayoutParams lpRec = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.BOTTOM | android.view.Gravity.END);
+        lpRec.bottomMargin = Ui.dp(this, 8);
+        lpRec.rightMargin = Ui.dp(this, 8);
 
         box.addView(tv, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        box.addView(label);
+        box.addView(label, lpLabel);
+        box.addView(dot, lpDot);
+        box.addView(rec, lpRec);
         box.setPadding(2, 2, 2, 2);
         box.setOnLongClickListener(v -> {
             map[tile] = map[tile] % 5 + 1;
@@ -786,7 +879,97 @@ public class MainActivity extends Activity {
     private void updateLabel(int idx) {
         TextView l = labels[idx];
         if (l == null) return;
-        l.setText(AVM_NAMES[map[idx] - 1] + " (avm:" + map[idx] + ")");
+        l.setText(AVM_NAMES[map[idx] - 1].toUpperCase(Locale.US) + " \u00B7 avm" + map[idx]);
+    }
+
+    /** Kamera kutucuklarini gunceller: canli nokta, REC rozeti, ust cip. */
+    private void refreshTiles() {
+        long now = System.currentTimeMillis();
+        int live = 0;
+        for (int i = 0; i < TILE_COUNT; i++) {
+            boolean fresh = now - lastUpdate[i] < 3000;
+            if (fresh) live++;
+            if (liveDots[i] != null) {
+                liveDots[i].setTextColor(fresh ? Ui.GOOD : 0x55FFFFFF);
+            }
+            if (recBadges[i] != null) {
+                String cam = AVM_NAMES[map[i] - 1];
+                boolean show = AppState.recording
+                        && (AppState.recCam.isEmpty()
+                            || "4 kanal".equals(AppState.recCam)
+                            || AppState.recCam.equals(cam));
+                recBadges[i].setVisibility(show ? View.VISIBLE : View.GONE);
+            }
+        }
+        if (camChip != null) {
+            camChip.setText("KAM " + live + "/" + TILE_COUNT);
+            camChip.setTextColor(live >= TILE_COUNT ? Ui.GOOD
+                    : live > 0 ? Ui.WARN : Ui.MUTED);
+        }
+        if (recChip != null) {
+            recChip.setVisibility(AppState.recording ? View.VISIBLE : View.GONE);
+        }
+        if (statusDot != null) {
+            statusDot.setTextColor(sentryOn
+                    ? (AppState.recording ? Ui.REC : Ui.GOOD)
+                    : (prefs.getBoolean(SentinelService.PREF_AUTO, false) ? Ui.WARN : Ui.MUTED));
+        }
+    }
+
+    // ---- UI yardimcilari ----
+
+    /** Satir ici oge icin: icerik genisligi + dp kenar bosluklari. */
+    private LinearLayout.LayoutParams margin(int l, int t, int r, int b) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(Ui.dp(this, l), Ui.dp(this, t), Ui.dp(this, r), Ui.dp(this, b));
+        return lp;
+    }
+
+    /** Tam genislikli blok icin: eslesen genislik + dp kenar bosluklari. */
+    private LinearLayout.LayoutParams block(int l, int t, int r, int b) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(Ui.dp(this, l), Ui.dp(this, t), Ui.dp(this, r), Ui.dp(this, b));
+        return lp;
+    }
+
+    /** Iki dugmeyi yanyana esit genislikte koyar. */
+    private LinearLayout pair(Button a, Button b) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.addView(a, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams lpb = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lpb.leftMargin = Ui.dp(this, 6);
+        row.addView(b, lpb);
+        return row;
+    }
+
+    private void chipBg(TextView chip, int bg, int fg) {
+        chip.setBackgroundColor(bg);
+        chip.setTextColor(fg);
+        chip.setPadding(Ui.dp(this, 8), Ui.dp(this, 3), Ui.dp(this, 8), Ui.dp(this, 3));
+    }
+
+    private void setSentryBtnLook() {
+        if (sentryBtn == null) return;
+        sentryBtn.setText(sentryOn ? "NOBETCI: ACIK" : "Nobetci: kapali");
+        Ui.setToggle(sentryBtn, this, sentryOn, Ui.ACCENT);
+    }
+
+    private void setParkBtnLook() {
+        if (parkBtn == null) return;
+        boolean on = prefs.getBoolean(SentinelService.PREF_AUTO, false);
+        parkBtn.setText(on ? "PARK NOBETI: ACIK" : "Park nobeti: kapali");
+        Ui.setToggle(parkBtn, this, on, Ui.PARK);
+    }
+
+    private void updateKorumaBtn() {
+        if (korumaBtn == null) return;
+        boolean on = Protection.isEnabled(this);
+        korumaBtn.setText(on ? "Koruma: ACIK" : "Koruma: kapali");
+        Ui.setToggle(korumaBtn, this, on, Ui.GOOD);
     }
 
     private void bindOne(int tile) {
@@ -857,9 +1040,7 @@ public class MainActivity extends Activity {
             final String out = r == null ? "(bos sonuc)" : r;
             runOnUiThread(() -> {
                 setStatus(title + ": " + out.replace('\n', ' '));
-                if (korumaBtn != null) {
-                    korumaBtn.setText(Protection.isEnabled(this) ? "Koruma: ACIK" : "Koruma: kapali");
-                }
+                updateKorumaBtn();
                 showText(title, out);
             });
         }, "adb-ui").start();
@@ -946,7 +1127,7 @@ public class MainActivity extends Activity {
     private void setSentry(boolean on, boolean persist) {
         sentryOn = on;
         AppState.sentryOn = on;
-        sentryBtn.setText(on ? "Nobetci: ACIK" : "Nobetci: KAPALI");
+        setSentryBtnLook();
         if (persist) {
             prefs.edit().putBoolean("sentry_on", on).apply();
         }
@@ -1078,6 +1259,7 @@ public class MainActivity extends Activity {
         recCam = tile < 0 ? "4 kanal" : AVM_NAMES[map[tile] - 1];
         AppState.recording = true;
         AppState.recCam = recCam;
+        refreshTiles();
         sendStatusNow();
         new Thread(() -> recordLoop(tile, seconds)).start();
     }
@@ -1127,6 +1309,7 @@ public class MainActivity extends Activity {
         recCam = "";
         AppState.recording = false;
         AppState.recCam = "";
+        ui.post(() -> refreshTiles());
         sendStatusNow();
         int deleted = Store.trim(photoDir, videoDir);
         setStatus("Video bitti. Kullanilan=" + Store.human(Store.sizeOf(photoDir) + Store.sizeOf(videoDir))
@@ -1207,6 +1390,8 @@ public class MainActivity extends Activity {
         boolean parkActive = prefs.getBoolean(SentinelService.PREF_AUTO, false);
         if (explicitStop && !parkActive) {
             recording = false;
+            AppState.recording = false;
+            AppState.recCam = "";
             avm.close();
         }
     }

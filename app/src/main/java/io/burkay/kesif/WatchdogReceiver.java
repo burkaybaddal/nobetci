@@ -27,8 +27,8 @@ public class WatchdogReceiver extends BroadcastReceiver {
                     | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
             PendingIntent pi = PendingIntent.getBroadcast(c, REQ, i, flags);
             long at = SystemClock.elapsedRealtime() + INTERVAL_MS;
-            // 3 = ELAPSED_REALTIME; Yoldas da bunu kullaniyor.
-            am.set(AlarmManager.ELAPSED_REALTIME, at, pi);
+            // WAKEUP + allowWhileIdle: cihaz derin uykudayken de calisir.
+            am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi);
         } catch (Throwable ignored) {
         }
     }

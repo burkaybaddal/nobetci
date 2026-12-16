@@ -25,6 +25,7 @@ public final class VideoRecorder {
     private boolean closed = false;
     private long frames = 0;
     private byte[] yuvBuf;
+    private int[] argbBuf;
     private boolean planar = false;
     private File outFile;
 
@@ -35,6 +36,7 @@ public final class VideoRecorder {
         this.fps = fps;
         this.bitrate = bitrate;
         this.yuvBuf = new byte[this.width * this.height * 3 / 2];
+        this.argbBuf = new int[this.width * this.height];
     }
 
     public boolean start() {
@@ -62,6 +64,11 @@ public final class VideoRecorder {
             } catch (Throwable ignored) {
                 release();
             }
+        }
+        // Tum formatlar basarisizsa bos dosya birakma
+        try {
+            outFile.delete();
+        } catch (Throwable ignored) {
         }
         return false;
     }
@@ -104,6 +111,13 @@ public final class VideoRecorder {
         } catch (Throwable ignored) {
         }
         release();
+        if (frames == 0) {
+            // hic kare yazilmadiysa bos/bozuk dosya birikmesin
+            try {
+                outFile.delete();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private void drain(boolean end) {
@@ -161,8 +175,8 @@ public final class VideoRecorder {
         return frames;
     }
 
-    private static void argbToYuv(Bitmap bmp, byte[] out, int w, int h, boolean planar) {
-        int[] argb = new int[w * h];
+    private void argbToYuv(Bitmap bmp, byte[] out, int w, int h, boolean planar) {
+        int[] argb = argbBuf;
         bmp.getPixels(argb, 0, w, 0, 0, w, h);
         int ySize = w * h;
         int cSize = ySize / 4;

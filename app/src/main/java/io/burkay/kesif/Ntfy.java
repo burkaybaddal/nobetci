@@ -47,7 +47,8 @@ public final class Ntfy {
             os.write(body.getBytes(StandardCharsets.UTF_8));
             os.close();
             String r = read(c);
-            return "ok(" + c.getResponseCode() + ") " + r;
+            int code = c.getResponseCode();
+            return (code >= 200 && code < 300 ? "ok(" + code + ") " : "HTTP " + code + " ") + r;
         } catch (Throwable t) {
             return "hata: " + t;
         } finally {
@@ -80,7 +81,8 @@ public final class Ntfy {
             fis.close();
             os.close();
             String r = read(c);
-            return "ok(" + c.getResponseCode() + ") " + r;
+            int code = c.getResponseCode();
+            return (code >= 200 && code < 300 ? "ok(" + code + ") " : "HTTP " + code + " ") + r;
         } catch (Throwable t) {
             return "hata: " + t;
         } finally {
@@ -129,7 +131,8 @@ public final class Ntfy {
             OutputStream os = c.getOutputStream();
             os.write(body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8));
             os.close();
-            return "ok(" + c.getResponseCode() + ")";
+            int code = c.getResponseCode();
+            return code >= 200 && code < 300 ? "ok(" + code + ")" : "HTTP " + code;
         } catch (Throwable t) {
             return "hata: " + t;
         } finally {

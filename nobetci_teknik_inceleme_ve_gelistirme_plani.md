@@ -477,10 +477,6 @@ Kaynak: `github.com/wheregoes/byd-dolphin-hacking` (90 yıldız, DiLink 3 / Andr
 
 > `adb connect 192.168.10.10:5555` — **Head Unit IP: `192.168.10.10` (car WiFi)**
 
-> **Uyarı (2026-12 ölçümü):** bu IP modele/ağa göre değişir. Bizim araçta
-> `10.113.198.103` (Dolphin'de `192.168.10.10`). IP'yi tahmin etmeyin; uygulamadaki
-> **ADB yardimci > Tum adresleri test et** ekranındaki `BAGLANDI` satırını kullanın.
-
 `adbd` **loopback'te (127.0.0.1) değil, aracın Wi-Fi arayüzünde** dinler.
 Uygulama bu yüzden yalnız `127.0.0.1:5555` denediğinde bağlanamıyordu.
 **Düzeltme:** uygulama artık **tüm yerel IPv4 adresleri × `/proc/net/tcp{,6}`'de
@@ -648,8 +644,7 @@ ekranını açar; oradan `Pil`/`Auto-start` bölümüne geçilir.
 
 ### 17.6 Doğru sıra (özet)
 
-1. **ADB yardimci > Cihaz bilgisi** → IMEI son 6 hane (okunamazsa Ayarlar >
-   Sistem > Hakkında) + ülke kodu.
+1. **ADB yardimci > Cihaz bilgisi** → IMEI son 6 hane + ülke kodu.
 2. **ADB yardimci > ADB ayarlarini ac (TestTools)** → açılmazsa IMEI şifresiyle
    mühendislik menüsünden TestTools.
 3. Wireless adb + USB debug aç → araçta **Her zaman izin ver**.
@@ -680,98 +675,18 @@ Düzeltme:
 - Bilgisayardan kurulum: **`tools/install_adb.ps1`** (`adb` yoksa indirir,
   `adb connect 192.168.10.10:5555`, `install -r`).
 
-Hazır APK: `dist/nobetci-1.0.<sürümKodu>.apk` (yerel betikle üretildi, yukarıdaki
-anahtarla imzalı). Ayrıca her push'ta GitHub Releases'e `app-debug.apk` düşer.
+Hazır APK: `dist/nobetci-1.0.900.apk` (bu commit ile üretildi, yukarıdaki
+anahtarla imzalı).
 
 > **İlk kurulum notu:** Araçtaki eski APK **bilinmeyen bir anahtarla** imzalı
-> olduğu için üstüne kurulamaz. Bir kez kaldırmak gerekir. **Ayarlar korunur** —
-> `adb uninstall -k` veriyi silmez:
-> ```powershell
-> .\tools\install_adb.ps1 -Uninstall
-> ```
-> (elle: `adb uninstall -k io.burkay.kesif` → `adb install -r -t nobetci.apk`.)
-> Sonrasındaki güncellemeler sorunsuz üstüne kurulur.
+> olduğu için üstüne kurulamaz. Bir kez kaldırmak gerekir:
+> `adb uninstall io.burkay.kesif` (veya `install_adb.ps1 -Uninstall`).
+> Bu, uygulama ayarlarını siler; sonrasındaki güncellemeler sorunsuz üstüne kurulur.
 
 ### 18.1 Bu makinede derleme (özet)
 
 ```powershell
 $env:ANDROID_SDK = "C:\Android\Sdk"      # build-tools 35.x + platforms/android-33..34
-.\tools\build_apk.ps1                     # sürüm kodu = 2020'den beri geçen dakika
+.\tools\build_apk.ps1 -VersionCode 901
 .\tools\install_adb.ps1 -Uninstall       # sadece ilk sefer
 ```
-
-### 18.2 Sürüm kodu artık her zaman artıyor (downgrade engeli kalktı)
-
-Eskiden CI `versionCode = github.run_number` (34, 35…) kullanıyordu, yerel betik ise
-`900`. Yerel APK kurulunca sonraki CI derlemeleri (35) **eski sürüm** sayılıp
-reddediliyordu. Artık **hem CI hem yerel** aynı formülü kullanıyor:
-
-```
-versionCode = 2020-01-01'den beri geçen dakika   (ör. 3.658.253)
-```
-
-Böylece hangi kaynaktan gelirse gelsin yeni APK her zaman kurulur.
-`-PappVersionCode=` / `-VersionCode` ile hâlâ elle geçersiz kılınabilir.
-
-## 19. Araçtaki gerçek ölçümler (2026-12, ekran görüntülerinden)
-
-Bu araçta (ATTO/Seal U, Android 10 / sdk 29) ölçülenler:
-
-| Öğe | Değer |
-|---|---|
-| Head unit Wi-Fi IP | **`10.113.198.103`** |
-| Diğer arayüzler | `10.224.179.44`, `10.192.194.121` |
-| adbd | **5555'te DİNLİYOR ve el sıkışma BAŞARILI** |
-| `192.168.10.10` | **YOK** — bu modelde geçerli değil (703 ms timeout) |
-| Ülke kodu | `90` → USB klasörü **`Third Party Apps 90`** |
-| IMEI | uygulamadan **okunamıyor** (Android 10 kısıtı) |
-| TestTools paketi | `com.byd.byddevelopmenttools` **kurulu** |
-| Port listesi | `/proc/net/tcp` okunamıyor (Android 10 kısıtı) |
-
-### 19.1 İki yanlış yorum düzeltildi
-
-1. **"ADB YOK: onay bekleniyor" yazısı eskiydi.** Aynı ekranın "ADB adres testi"
-   çıktısı `10.113.198.103:5555 → TCP acik → BAGLANDI` diyor; `BAGLANDI` yalnızca
-   adbd `CNXN` gönderdiğinde yazılır (yani yetki zaten verilmiş). Durum çubuğu
-   önceki denemenin metnini taşıyordu; **"Baglan + kur" yeniden çalıştırılmalı**.
-2. **Termux'taki `adb connect 192.168.10.10:5555` yanlış adresti** (bu araçta o IP
-   yok) → `Connection timed out`. Doğru komut: `adb connect 10.113.198.103:5555`.
-   IP'yi **ADB yardimci > Cihaz bilgisi / Tum adresleri test et** ekranı verir.
-
-### 19.2 Telefonla (PC'siz) kurulum — Termux
-
-Araç Wi-Fi'sine bağlı telefonda:
-
-```bash
-pkg update -y && pkg install -y android-tools
-adb connect 10.113.198.103:5555      # IP'yi uygulamadan oku, 192.168.10.10 DEĞİL
-adb devices                          # "device" yazmalı
-adb shell getprop sys.byd.countrycode
-```
-
-Kurulum (ayarlar korunur):
-
-```bash
-curl -L -o nobetci.apk https://github.com/burkaybaddal/nobetci/releases/latest/download/app-debug.apk
-adb uninstall -k io.burkay.kesif
-adb install -r -t nobetci.apk
-adb shell am start -n io.burkay.kesif/.MainActivity
-```
-
-`unauthorized` yazarsa araç ekranında **"Her zaman izin ver"** → İzin ver.
-
-### 19.3 IMEI okunamıyorsa
-
-TestTools şifresi IMEI'nin son 6 hanesinden üretiliyor ama Android 10 IMEI'yi
-3. parti uygulamaya vermiyor. Seçenekler:
-
-- **Ayarlar > Sistem > Hakkında** ekranından IMEI'yi oku (en kesin).
-- USB yolu için IMEI **gerekmez**: klasör `Third Party Apps 90`, şifre `BYD6125F`.
-- ADB bağlıysa: `adb shell getprop | grep -i imei`.
-
-### 19.4 "adbd 5555: kapali" hatası düzeltildi
-
-`DeviceInfo.adbPortOpen()` yalnız `127.0.0.1` ve `192.168.10.10` deniyordu; adbd bu
-araçta sadece Wi-Fi arayüzünde dinlediği için "kapalı" yazıyordu. Artık gerçek yerel
-IPv4 adresleri (WifiManager + NetworkInterface) deneniyor. Ayrıca Cihaz bilgisi
-ekranına `ro.adb.secure`, `ro.debuggable` ve **son ADB durumu** eklendi.

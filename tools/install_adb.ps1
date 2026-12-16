@@ -1,9 +1,7 @@
 # Araçtaki Nöbetçi'yi bu bilgisayardan ADB ile günceller.
 #
 # Ön koşul (araçta, bir kez): TestTools > "Wireless adb debug switch" AÇIK.
-# Bilgisayar aracın Wi-Fi ağına bağlı olmalı. Aracın IP'sini TAHMİN ETMEYİN:
-# uygulamada "ADB yardimci > Tum adresleri test et" ekranındaki BAGLANDI satırına bakın.
-# (Dolphin'de 192.168.10.10; Seal U/ATTO'da ölçülen: 10.113.198.103.)
+# Bilgisayar aracın Wi-Fi ağına bağlı olmalı (head unit: 192.168.10.10).
 #
 # Kullanım:
 #   .\tools\install_adb.ps1
@@ -21,23 +19,21 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-# 1) adb var mı?
+# 1) adb var mi? Yoksa kalici olarak %LOCALAPPDATA%\Android\Sdk icine kurulur.
 $adb = (Get-Command adb -ErrorAction SilentlyContinue).Source
 if (-not $adb) {
     $candidate = Join-Path $env:LOCALAPPDATA "Android\Sdk\platform-tools\adb.exe"
-    if (Test-Path $candidate) {
-        $adb = $candidate
-    } else {
-        Write-Host "adb bulunamadi, platform-tools indiriliyor..."
+    if (-not (Test-Path $candidate)) {
+        Write-Host "adb bulunamadi, platform-tools indiriliyor (bir kez)..."
         $zip = Join-Path $env:TEMP "platform-tools.zip"
-        $dir = Join-Path $env:TEMP "platform-tools"
         if (-not (Test-Path $zip)) {
             Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile $zip -TimeoutSec 300
         }
-        Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
-        Expand-Archive -Path $zip -DestinationPath $env:TEMP -Force
-        $adb = Join-Path $env:TEMP "platform-tools\adb.exe"
+        $sdkDir = Join-Path $env:LOCALAPPDATA "Android\Sdk"
+        New-Item -ItemType Directory -Force -Path $sdkDir | Out-Null
+        Expand-Archive -Path $zip -DestinationPath $sdkDir -Force
     }
+    $adb = $candidate
 }
 Write-Host "adb: $adb"
 
@@ -51,15 +47,35 @@ if ([string]::IsNullOrWhiteSpace($Apk) -or -not (Test-Path $Apk)) {
 }
 Write-Host "APK: $Apk"
 
-# 3) Bağlan
+# 3) Baglan (eski sunucu durumunu temizle, 3 deneme, dogrula)
+& $adb kill-server 2>$null | Out-Null
 Write-Host "Baglaniyor: $Car"
-& $adb connect $Car
-& $adb -s $Car wait-for-device
+$ip = ($Car -split ':')[0]
+$connected = $false
+for ($i = 1; $i -le 3; $i++) {
+    & $adb connect $Car
+    Start-Sleep -Seconds 2
+    $state = (& $adb -s $Car get-state) 2>$null
+    if ("$state" -match "device") { $connected = $true; break }
+    Write-Host "Deneme $i basarisiz (durum: $state), tekrar..."
+}
+if (-not $connected) {
+    & $adb disconnect $Car 2>$null | Out-Null
+    throw @"
+Baglanamadi: $Car
+Kontrol listesi:
+ 1. Arac calisiyor ve ekran acik mi?
+ 2. TestTools > 'Wireless adb debug switch' ACIK mi?
+    (TestTools sifresi: electro.app.br/usb, IMEI son 6 hane)
+ 3. Bu bilgisayar aracin Wi-Fi agina bagli mi? (head unit: 192.168.10.10)
+ 4. Port testi: Test-NetConnection $ip -Port 5555
+"@
+}
 & $adb -s $Car shell getprop ro.product.model
 
 if ($Uninstall) {
-    Write-Host "Eski surum kaldiriliyor (-k: ayarlar/veri korunur)..."
-    & $adb -s $Car uninstall -k io.burkay.kesif
+    Write-Host "Eski surum kaldiriliyor (ayarlar silinir)..."
+    & $adb -s $Car uninstall io.burkay.kesif
 }
 
 # 4) Kur

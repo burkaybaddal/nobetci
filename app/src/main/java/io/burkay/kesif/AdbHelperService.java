@@ -47,15 +47,27 @@ public class AdbHelperService extends Service {
         Thread t = new Thread(() -> {
             int attempts = 0;
             long windowStart = System.currentTimeMillis();
+            // Ust uste basarisizlikta geri cekilme: 45sn -> 2dk -> 5dk -> 15dk.
+            // Bunu yapmazsak bekci her turda tarama yapar ve kilitleri tutar.
+            int consecFails = 0;
+            long retryAfter = 0;
             while (true) {
                 try {
                     Thread.sleep(45000);
                 } catch (InterruptedException e) {
                     break;
                 }
+                if (System.currentTimeMillis() < retryAfter) continue;
                 try {
                     AdbClient cl = AdbHelper.conn(app);
-                    if (cl == null) continue;
+                    if (cl == null) {
+                        consecFails++;
+                        long cool = 90000L * (1L << Math.min(consecFails - 1, 4));
+                        retryAfter = System.currentTimeMillis() + Math.min(cool, 900000L);
+                        continue;
+                    }
+                    consecFails = 0;
+                    retryAfter = 0;
                     if (System.currentTimeMillis() - windowStart > 600000L) {
                         windowStart = System.currentTimeMillis();
                         attempts = 0;
