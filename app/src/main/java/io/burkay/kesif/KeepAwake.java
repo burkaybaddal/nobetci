@@ -151,6 +151,20 @@ public final class KeepAwake {
         }
     }
 
+    /**
+     * ADB baglantisi kurulunca uyku engellemeyi kendiliginden acar.
+     * Kapaliyken (veya hic acilmamisken) cagrilir; zaten aciksa dokunmaz.
+     * Kullanici ayni surecte kapatirsa tekrar zorla acmamak icin yalniz
+     * baglanti yeni kuruldugunda cagrilir.
+     */
+    public static synchronized boolean autoEnable(Context c) {
+        if (c == null) return false;
+        if (isEnabled(c)) return false;
+        String sum = setEnabled(c, true);
+        Trace.log(c, "uykuengel", "ADB bagli: otomatik ACIK | " + sum.replace('\n', ' '));
+        return true;
+    }
+
     /** Anahtar durumunu degistirir, hemen uygular/birakir ve ozet dondurur. */
     public static synchronized String setEnabled(Context c, boolean on) {
         SharedPreferences pr = c.getSharedPreferences(P, Context.MODE_PRIVATE);

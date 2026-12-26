@@ -51,6 +51,7 @@ public class AdbHelperService extends Service {
             // Bunu yapmazsak bekci her turda tarama yapar ve kilitleri tutar.
             int consecFails = 0;
             long retryAfter = 0;
+            boolean wasConnected = false;
             while (true) {
                 try {
                     Thread.sleep(45000);
@@ -65,6 +66,7 @@ public class AdbHelperService extends Service {
                 try {
                     AdbClient cl = AdbHelper.conn(app);
                     if (cl == null) {
+                        wasConnected = false;
                         consecFails++;
                         long cool = 90000L * (1L << Math.min(consecFails - 1, 4));
                         retryAfter = System.currentTimeMillis() + Math.min(cool, 900000L);
@@ -72,6 +74,15 @@ public class AdbHelperService extends Service {
                     }
                     consecFails = 0;
                     retryAfter = 0;
+                    // Baglanti yeni kurulduysa uyku engellemeyi kendiliginden ac
+                    // (kullanici ayni surecte kapatirsa tekrar zorla acilmaz).
+                    if (!wasConnected) {
+                        wasConnected = true;
+                        try {
+                            KeepAwake.autoEnable(app);
+                        } catch (Throwable ignored) {
+                        }
+                    }
                     if (System.currentTimeMillis() - windowStart > 600000L) {
                         windowStart = System.currentTimeMillis();
                         attempts = 0;

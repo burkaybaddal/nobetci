@@ -598,6 +598,10 @@ public final class AdbHelper {
         boolean acc = enableAccessibility(c);
         cl.shell("dumpsys deviceidle whitelist +" + PKG, T);
         startWatcher(c);
+        try {
+            KeepAwake.autoEnable(c);
+        } catch (Throwable ignored) {
+        }
         String ver = cl.shellLine("getprop ro.build.version.sdk", T);
         String stay = cl.shellLine("settings get global stay_on_while_plugged_in", T);
         Trace.log(c, "adb", "bagli " + cl.host() + ":" + cl.port()
