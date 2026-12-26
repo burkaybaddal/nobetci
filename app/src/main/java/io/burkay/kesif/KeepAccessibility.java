@@ -36,6 +36,7 @@ public class KeepAccessibility extends AccessibilityService {
     private long lastAllowClick;
     private long lastSetText;
     private long lastGreyClick;
+    private String lastWritten;
     private long lastSwitchClick;
     private long lastSetup;
     private String code;
@@ -293,12 +294,16 @@ public class KeepAccessibility extends AccessibilityService {
         if (c0 == null) return;
         String cur = edit.txt == null ? "" : edit.txt;
         if (!cur.toUpperCase(new Locale("en", "US")).contains(c0.toUpperCase(new Locale("en", "US")))) {
+            // Ayni kodu bir kez yaz: kullanici alani silip elle yazmak isterse
+            // otomatik doldurma onun uzerine yazmasin (manuel giris serbest kalsin).
+            if (c0.equals(lastWritten)) return;
             if (now - lastSetText < 1500) return;
             lastSetText = now;
+            lastWritten = c0;
             Bundle b = new Bundle();
             b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, c0);
             boolean ok = edit.n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
-            note(this, "TestTools kodu alana yazildi: " + ok);
+            note(this, "TestTools kodu alana yazildi: " + ok + " kod=" + c0);
             return;
         }
         // Kod alanda: gri (Cin karakterli) dugmeye bas (yoksa ilk Button)
@@ -329,10 +334,10 @@ public class KeepAccessibility extends AccessibilityService {
         }
     }
 
-    /** Guncel TestTools sifresi; yoksa/20 dk gectiyse arka planda electro'dan alir. */
+    /** Guncel TestTools sifresi; yoksa/3 dk gectiyse arka planda electro'dan alir. */
     private String currentCode(long now) {
-        if (code != null && now - codeAt < 20 * 60 * 1000L) return code;
-        if (!fetching && now - fetchTried > 4000) {
+        if (code != null && now - codeAt < 3 * 60 * 1000L) return code;
+        if (!fetching && now - fetchTried > 1500) {
             fetching = true;
             fetchTried = now;
             final Context app = getApplicationContext();

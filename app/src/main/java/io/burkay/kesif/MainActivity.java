@@ -1439,14 +1439,17 @@ public class MainActivity extends Activity {
                 () -> AdbHelper.setup(this));
     }
 
-    /** ADB kapalıyken: güncel TestTools şifresini kendisi alır, panoya kopyalar, ekranı açar. */
+    /**
+     * ADB kapalıyken: güncel TestTools şifresini kendisi alır, diyalogda BÜYÜK
+     * gösterir, panoya kopyalar; TestTools ekranını kullanıcı butona basınca açar.
+     * (Otomatik kapatmıyoruz: kullanıcı şifreyi görüp elle de girebilsin.)
+     */
     private void otoTestToolsDialog() {
         setStatus("TestTools şifresi alınıyor...");
         final String[] code = {null};
-        final boolean[] auto = {false};
         final AlertDialog[] dlg = new AlertDialog[1];
         dlg[0] = new AlertDialog.Builder(this)
-                .setTitle("ADB kapalı — Oto TestTools")
+                .setTitle("ADB kapalı — TestTools şifresi")
                 .setMessage("TestTools şifresi alınıyor (electro.app.br)...")
                 .setPositiveButton("TestTools ekranını aç", null)
                 .setNeutralButton("Kodu yenile", null)
@@ -1460,51 +1463,53 @@ public class MainActivity extends Activity {
             }
             OtoTestTools.copy(this, code[0]);
             dlg[0].dismiss();
-            String opened = BydDevTools.openAdbSettings(this);
-            setStatus("TestTools ekranı açıldı; şifre panoda: " + code[0]);
-            Toast.makeText(this, "Şifre panoda: " + code[0]
-                    + "\nAlana uzun bas → Yapıştır, sonra gri düğmeye bas", Toast.LENGTH_LONG).show();
-            Trace.log(this, "oto", "TestTools sifresi alindi (" + code[0] + "), ekran: " + opened);
+            Trace.log(this, "oto", "TestTools sifresi alindi (" + code[0] + "), ekran: "
+                    + BydDevTools.openAdbSettings(this));
         });
         dlg[0].getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
             code[0] = null;
             if (dlg[0].isShowing()) dlg[0].setMessage("TestTools şifresi alınıyor (electro.app.br)...");
             setStatus("TestTools şifresi alınıyor...");
-            loadOtoCode(code, dlg, auto);
+            loadOtoCode(code, dlg);
         });
-        loadOtoCode(code, dlg, auto);
+        loadOtoCode(code, dlg);
     }
 
-    /**
-     * Oto TestTools şifresini arka planda alır; gelince panoya kopyalar ve
-     * TestTools ekranını KENDİSİ açar (tek tuş). Açılamazsa diyaloğu adımlarla günceller.
-     */
-    private void loadOtoCode(final String[] code, final AlertDialog[] dlg, final boolean[] auto) {
+    /** Diyalog mesajında şifreyi büyük punto ile gösterir (şifre satırı: "ŞİFRE: XXXX"). */
+    private void showOtoMessage(AlertDialog d, String msg) {
+        try {
+            if (d == null || !d.isShowing()) return;
+            android.text.SpannableString ss = new android.text.SpannableString(msg);
+            int i = msg.indexOf("şifresi:");
+            if (i < 0) i = msg.indexOf("Şifre:");
+            if (i < 0) i = msg.indexOf("ŞİFRE:");
+            if (i >= 0) {
+                int end = msg.indexOf('\n', i);
+                if (end < 0) end = msg.length();
+                ss.setSpan(new android.text.style.RelativeSizeSpan(1.8f), i, end,
+                        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ss.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), i, end,
+                        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            d.setMessage(ss);
+        } catch (Throwable ignored) {
+            try {
+                d.setMessage(msg);
+            } catch (Throwable ignored2) {
+            }
+        }
+    }
+
+    /** Oto TestTools şifresini alır; gelince diyalogda büyük gösterir, panoya kopyalar. */
+    private void loadOtoCode(final String[] code, final AlertDialog[] dlg) {
         new Thread(() -> {
             final String c0 = OtoTestTools.fetch(this);
             runOnUiThread(() -> {
                 code[0] = c0;
                 boolean showing = dlg[0] != null && dlg[0].isShowing();
-                if (showing && c0 != null && !auto[0]) {
-                    auto[0] = true;
-                    boolean copied = OtoTestTools.copy(this, c0);
-                    String opened = BydDevTools.openAdbSettings(this);
-                    if (opened != null && opened.startsWith("Hicbir")) {
-                        dlg[0].setMessage((copied ? "Panoya kopyalandı.\n\n" : "")
-                                + OtoTestTools.steps(this, c0) + "\n\nEkran açılamadı: " + opened);
-                        setStatus("TestTools ekranı açılamadı; elle aç: " + opened);
-                        return;
-                    }
-                    dlg[0].dismiss();
-                    setStatus("TestTools ekranı açıldı; şifre panoda: " + c0);
-                    Toast.makeText(this, "Şifre panoda: " + c0
-                            + "\nAlana uzun bas → Yapıştır, sonra gri düğmeye bas", Toast.LENGTH_LONG).show();
-                    Trace.log(this, "oto", "TestTools sifresi alindi (" + c0 + "), ekran: " + opened);
-                    return;
-                }
                 boolean copied = showing && c0 != null && OtoTestTools.copy(this, c0);
                 if (showing) {
-                    dlg[0].setMessage((copied ? "Panoya kopyalandı.\n\n" : "") + OtoTestTools.steps(this, c0));
+                    showOtoMessage(dlg[0], (copied ? "Panoya kopyalandı.\n" : "") + OtoTestTools.steps(this, c0));
                 }
                 setStatus(c0 == null ? "TestTools şifresi alınamadı"
                         : "TestTools şifresi hazır: " + c0 + (copied ? " (panoda)" : ""));
