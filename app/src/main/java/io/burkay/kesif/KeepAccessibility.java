@@ -153,6 +153,45 @@ public class KeepAccessibility extends AccessibilityService {
         }
     }
 
+    private static long lastNtfyAt;
+
+    /**
+     * Oto olayini not eder: dosya logu + prefs ("oto_last", durum JSON'da) ve
+     * en fazla 15 sn'de bir ntfy'ye "OTO" olayi (uzaktan teshis icin).
+     */
+    static void note(Context c, String msg) {
+        if (c == null) return;
+        try {
+            Trace.log(c, "oto", msg);
+        } catch (Throwable ignored) {
+        }
+        try {
+            final Context app = c.getApplicationContext();
+            android.content.SharedPreferences pr = app.getSharedPreferences("ayar", Context.MODE_PRIVATE);
+            String line = new java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(new java.util.Date())
+                    + " " + msg;
+            pr.edit().putString("oto_last", line.length() > 150 ? line.substring(0, 150) : line).apply();
+            boolean send;
+            synchronized (KeepAccessibility.class) {
+                long now = System.currentTimeMillis();
+                send = now - lastNtfyAt > 15000;
+                if (send) lastNtfyAt = now;
+            }
+            if (send) {
+                final String srv = Ntfy.fromPrefs(pr);
+                final String tp = pr.getString("ntfy_topic", Ntfy.DEFAULT_TOPIC);
+                final String body = Diag.clean(msg);
+                new Thread(() -> {
+                    try {
+                        Ntfy.sendRaw(srv, tp, "OTO", body);
+                    } catch (Throwable ignored) {
+                    }
+                }, "oto-ntfy").start();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void scan(long now) {
         boolean[] bydDev = {false};
         List<Node> nodes = collect(bydDev);
@@ -221,14 +260,14 @@ public class KeepAccessibility extends AccessibilityService {
             if (now - lastBoxClick > 1500) {
                 lastBoxClick = now;
                 boolean ok = box.n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-                Trace.log(this, "oto", "RSA 'Her zaman izin ver' tiklandi: " + ok);
+                note(this, "RSA 'Her zaman izin ver' tiklandi: " + ok);
             }
             return;
         }
         if (allow != null && now - lastAllowClick > 2500) {
             lastAllowClick = now;
             boolean ok = allow.n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-            Trace.log(this, "oto", "RSA 'Izin Ver' tiklandi: " + ok);
+            note(this, "RSA 'Izin Ver' tiklandi: " + ok);
             scheduleSetup(1800);
         }
     }
@@ -244,7 +283,7 @@ public class KeepAccessibility extends AccessibilityService {
             lastSwitchClick = now;
             clicked = true;
             boolean ok = x.n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-            Trace.log(this, "oto", "TestTools anahtari acildi (" + ok + "): " + label);
+            note(this, "TestTools anahtari acildi (" + ok + "): " + label);
         }
         if (clicked) scheduleSetup(2500);
     }
@@ -259,7 +298,7 @@ public class KeepAccessibility extends AccessibilityService {
             Bundle b = new Bundle();
             b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, c0);
             boolean ok = edit.n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
-            Trace.log(this, "oto", "TestTools kodu alana yazildi: " + ok);
+            note(this, "TestTools kodu alana yazildi: " + ok);
             return;
         }
         // Kod alanda: gri (Cin karakterli) dugmeye bas (yoksa ilk Button)
@@ -285,7 +324,7 @@ public class KeepAccessibility extends AccessibilityService {
         if (grey != null) {
             lastGreyClick = now;
             boolean ok = grey.n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-            Trace.log(this, "oto", "TestTools gri dugme tiklandi: " + ok + " (" + grey.txt + ")");
+            note(this, "TestTools gri dugme tiklandi: " + ok + " (" + grey.txt + ")");
             scheduleSetup(2500);
         }
     }
@@ -306,7 +345,7 @@ public class KeepAccessibility extends AccessibilityService {
                     }
                     fetching = false;
                 }
-                if (c0 != null) Trace.log(app, "oto", "TestTools sifresi electro'dan alindi");
+                if (c0 != null) note(app, "TestTools sifresi electro'dan alindi");
             }, "oto-code").start();
         }
         return code;
@@ -326,10 +365,10 @@ public class KeepAccessibility extends AccessibilityService {
             try {
                 AdbHelper.setHold(app, false);
                 String r = AdbHelper.setup(app);
-                Trace.log(app, "oto", "ADB otomatik kurulum: "
+                note(app, "ADB otomatik kurulum: "
                         + (r == null ? "?" : r.replace('\n', ' ')));
             } catch (Throwable t) {
-                Trace.log(app, "oto", "ADB otomatik kurulum hata: " + t.getClass().getSimpleName());
+                note(app, "ADB otomatik kurulum hata: " + t.getClass().getSimpleName());
             }
         }, "oto-setup").start();
     }

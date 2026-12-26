@@ -80,6 +80,14 @@ public final class Status {
             o.put("batt", pm != null && pm.isIgnoringBatteryOptimizations(c.getPackageName()));
             o.put("adbHelper", pr.getBoolean("adb_helper", false));
             o.put("acc", Protection.isEnabled(c));
+            try {
+                o.put("adbHold", AdbHelper.onHold(c));
+                o.put("adbHoldLeft", AdbHelper.holdRemainingMs(c) / 1000);
+                o.put("adbEndp", AdbHelper.endpoint(c));
+                o.put("adbLast", Diag.clean(AdbHelper.lastStatus()));
+                o.put("oto", Diag.clean(pr.getString("oto_last", "")));
+            } catch (Throwable ignored) {
+            }
             o.put("sdk", Build.VERSION.SDK_INT);
             // --- uyku: suspend / reboot / surec yeniden baslamasi ---
             o.put("ds", SleepWatch.deepSleepMs() / 1000);

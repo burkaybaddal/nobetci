@@ -87,6 +87,13 @@ public final class AdbHelper {
         return PKG + "/" + KeepAccessibility.class.getName();
     }
 
+    /** Kayitli son calisan ADB adresi ("host:port"); yoksa bos. */
+    public static String endpoint(Context c) {
+        android.content.SharedPreferences p = prefs(c);
+        String e = p == null ? null : p.getString(PREF_ENDPOINT, "");
+        return e == null ? "" : e;
+    }
+
     /**
      * Baglanti kurar. Strateji (hizli -> yavas):
      *  1. Son calisan adres (kayitli) - genelde 1 sn icinde biter.
